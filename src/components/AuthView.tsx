@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
-  CheckCircle2,
   Database,
   Eye,
   EyeOff,
@@ -25,7 +24,7 @@ interface AuthViewProps {
 }
 
 export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated }) => {
-  const { t, locale } = useI18n();
+  const { lang, t, locale } = useI18n();
   const [mode, setMode] = useState<'login' | 'register'>('login');
 
   // Login form state
@@ -54,7 +53,13 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
     e.preventDefault();
     setError(null);
     if (!identifier.trim() || !loginPassword) {
-      setError('Vui lòng nhập đầy đủ tên đăng nhập/email và mật khẩu.');
+      setError(
+        lang === 'en'
+          ? 'Please enter your username/email and password.'
+          : lang === 'ja'
+            ? 'ユーザー名またはメールとパスワードを入力してください。'
+            : 'Vui lòng nhập tên đăng nhập và mật khẩu.'
+      );
       return;
     }
     setSubmitting(true);
@@ -62,7 +67,15 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
       const session = await loginAccount(identifier.trim(), loginPassword);
       onAuthenticated(session);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : lang === 'en'
+            ? 'Sign in failed.'
+            : lang === 'ja'
+              ? 'ログインに失敗しました。'
+              : 'Đăng nhập thất bại.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -72,23 +85,53 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
     e.preventDefault();
     setError(null);
     if (fullName.trim().length < 2) {
-      setError('Full name must be at least 2 characters.');
+      setError(
+        lang === 'en'
+          ? 'Full name must be at least 2 characters.'
+          : lang === 'ja'
+            ? '氏名は2文字以上で入力してください。'
+            : 'Họ và tên cần ít nhất 2 ký tự.'
+      );
       return;
     }
     if (!/^[a-zA-Z0-9_.-]{3,24}$/.test(username.trim())) {
-      setError('Username must be 3–24 ASCII chars (letters, numbers, ., _, -).');
+      setError(
+        lang === 'en'
+          ? 'Username must be 3–24 ASCII characters (letters, numbers, ., _, -).'
+          : lang === 'ja'
+            ? 'ユーザー名は半角英数字・._- の3〜24文字で入力してください。'
+            : 'Tên đăng nhập gồm 3–24 ký tự không dấu (chữ, số, ., _, -).'
+      );
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-      setError('Invalid email address.');
+      setError(
+        lang === 'en'
+          ? 'Invalid email address.'
+          : lang === 'ja'
+            ? 'メールアドレスの形式が正しくありません。'
+            : 'Địa chỉ email không hợp lệ.'
+      );
       return;
     }
     if (regPassword.length < 6) {
-      setError('Password must be at least 6 characters.');
+      setError(
+        lang === 'en'
+          ? 'Password must be at least 6 characters.'
+          : lang === 'ja'
+            ? 'パスワードは6文字以上で入力してください。'
+            : 'Mật khẩu cần tối thiểu 6 ký tự.'
+      );
       return;
     }
     if (regPassword !== regConfirm) {
-      setError('Passwords do not match.');
+      setError(
+        lang === 'en'
+          ? 'Passwords do not match.'
+          : lang === 'ja'
+            ? '確認用パスワードが一致しません。'
+            : 'Mật khẩu xác nhận không khớp.'
+      );
       return;
     }
 
@@ -103,7 +146,15 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
       });
       onAuthenticated(session);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Registration failed.');
+      setError(
+        err instanceof Error
+          ? err.message
+          : lang === 'en'
+            ? 'Registration failed.'
+            : lang === 'ja'
+              ? 'アカウント作成に失敗しました。'
+              : 'Đăng ký thất bại.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -214,14 +265,9 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
 
           {mode === 'login' ? (
             <form onSubmit={handleLoginSubmit} className="auth-form">
-              <div>
-                <h2 style={{ margin: '0 0 4px', fontSize: 20, fontWeight: 800 }}>
-                  {t('loginTitle')}
-                </h2>
-                <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-                  {t('loginDesc')}
-                </p>
-              </div>
+              <h2 style={{ margin: '0 0 2px', fontSize: 20, fontWeight: 800 }}>
+                {t('loginTitle')}
+              </h2>
 
               <div className="form-field">
                 <label htmlFor="login-identifier">{t('loginIdentifier')}</label>
@@ -229,7 +275,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                   id="login-identifier"
                   type="text"
                   className="input-box"
-                  placeholder={t('loginIdentifierPh')}
                   autoComplete="username"
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
@@ -244,7 +289,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                     id="login-password"
                     type={showLoginPw ? 'text' : 'password'}
                     className="input-box"
-                    placeholder={t('passwordPh')}
                     autoComplete="current-password"
                     value={loginPassword}
                     onChange={(e) => setLoginPassword(e.target.value)}
@@ -270,40 +314,29 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                 {submitting ? t('authenticating') : t('loginBtn')}
               </button>
 
-              <div className="auth-helper-box">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 700, fontSize: 12.5 }}>
-                  <CheckCircle2 size={15} color="var(--jade)" />
-                  <span>{t('noAccountTitle')}</span>
-                </div>
-                <p style={{ margin: '4px 0 10px', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                  {t('noAccountDesc')}
-                </p>
+              <div style={{ textAlign: 'center', fontSize: 13, color: 'var(--text-secondary)' }}>
+                {t('noAccountTitle')}{' '}
                 <button
                   type="button"
-                  className="btn btn-secondary btn-sm"
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--accent)',
+                    fontWeight: 700,
+                    padding: 0,
+                    textDecoration: 'underline',
+                  }}
                   onClick={() => switchMode('register')}
                 >
-                  <UserPlus size={14} /> {t('openRegisterBtn')}
+                  {t('tabRegister')}
                 </button>
-              </div>
-
-              <div className="auth-admin-hint">
-                <ShieldCheck size={14} />
-                <span>
-                  {t('adminHintPrefix')} <code>admin</code> {t('adminHintSuffix')}
-                </span>
               </div>
             </form>
           ) : (
             <form onSubmit={handleRegisterSubmit} className="auth-form">
-              <div>
-                <h2 style={{ margin: '0 0 4px', fontSize: 20, fontWeight: 800 }}>
-                  {t('regTitle')}
-                </h2>
-                <p style={{ margin: 0, fontSize: 13, color: 'var(--text-secondary)' }}>
-                  {t('regDesc')}
-                </p>
-              </div>
+              <h2 style={{ margin: '0 0 2px', fontSize: 20, fontWeight: 800 }}>
+                {t('regTitle')}
+              </h2>
 
               <div className="form-field">
                 <label htmlFor="reg-fullname">{t('fullName')}</label>
@@ -311,7 +344,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                   id="reg-fullname"
                   type="text"
                   className="input-box"
-                  placeholder={t('fullNamePh')}
+                  autoComplete="name"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   required
@@ -325,7 +358,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                     id="reg-username"
                     type="text"
                     className="input-box"
-                    placeholder={t('usernamePh')}
                     autoComplete="username"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
@@ -338,7 +370,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                     id="reg-email"
                     type="email"
                     className="input-box"
-                    placeholder="name@email.com"
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
@@ -349,15 +380,15 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
 
               <div className="form-field">
                 <label>{t('targetJlptLabel')}</label>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <div className="auth-jlpt-grid">
                   {JLPT_LEVELS.map((lvl) => (
                     <button
                       key={lvl}
                       type="button"
-                      className={`tab-chip ${targetJlpt === lvl ? 'active' : ''}`}
+                      className={`tab-chip auth-jlpt-chip ${targetJlpt === lvl ? 'active' : ''}`}
                       onClick={() => setTargetJlpt(lvl)}
                     >
-                      {lvl} ({KANJI_BY_LEVEL[lvl].length})
+                      {lvl}
                     </button>
                   ))}
                 </div>
@@ -371,7 +402,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                       id="reg-password"
                       type={showRegPw ? 'text' : 'password'}
                       className="input-box"
-                      placeholder="••••••"
                       autoComplete="new-password"
                       value={regPassword}
                       onChange={(e) => setRegPassword(e.target.value)}
@@ -392,7 +422,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                     id="reg-confirm"
                     type={showRegPw ? 'text' : 'password'}
                     className="input-box"
-                    placeholder={t('confirmPasswordPh')}
                     autoComplete="new-password"
                     value={regConfirm}
                     onChange={(e) => setRegConfirm(e.target.value)}
@@ -411,7 +440,7 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
                 {submitting ? t('creatingAccount') : t('regBtn')}
               </button>
 
-              <div style={{ textAlign: 'center', fontSize: 12.5, color: 'var(--text-secondary)' }}>
+              <div style={{ textAlign: 'center', fontSize: 13, color: 'var(--text-secondary)' }}>
                 {t('alreadyHaveAcc')}{' '}
                 <button
                   type="button"

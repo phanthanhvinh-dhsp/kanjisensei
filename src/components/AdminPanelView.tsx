@@ -698,7 +698,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <label>Họ và tên</label>
                 <input
                   className="input-box"
-                  placeholder="vd: Trần Hải Nam"
                   value={newFullName}
                   onChange={(e) => setNewFullName(e.target.value)}
                   required
@@ -709,7 +708,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <label>Tên đăng nhập</label>
                   <input
                     className="input-box"
-                    placeholder="hainam_n4"
                     value={newUsername}
                     onChange={(e) => setNewUsername(e.target.value)}
                     required
@@ -720,7 +718,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                   <input
                     type="email"
                     className="input-box"
-                    placeholder="hainam@email.com"
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
                     required
@@ -732,7 +729,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <input
                   type="password"
                   className="input-box"
-                  placeholder="Nhập mật khẩu"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   required

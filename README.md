@@ -15,7 +15,7 @@
 ## Đưa lên Web miễn phí bằng 1 cú bấm (Render.com)
 
 1. Bấm nút **Deploy to Render** ở đầu trang (hoặc vào [render.com](https://render.com) → **New +** → **Blueprint** → chọn repo `kanjisensei`).
-2. Render tự đọc file `render.yaml`, chạy `npm ci && npm run build` và khởi động `npm start`.
+2. Render tự đọc file `render.yaml`, chạy `npm install --include=dev && npm run build` và khởi động `npm start`.
 3. Sau ~2 phút, bạn nhận được link HTTPS dạng `https://kanjisensei-xxxx.onrender.com`.
 
 ### Cài lên điện thoại như App thật (PWA)

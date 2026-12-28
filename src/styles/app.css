@@ -1208,6 +1208,18 @@ button {
   gap: 10px;
 }
 
+.auth-jlpt-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.auth-jlpt-chip {
+  justify-content: center;
+  padding: 8px 6px;
+  font-weight: 700;
+}
+
 .password-wrap {
   position: relative;
   display: flex;
