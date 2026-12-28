@@ -1,12 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Brain,
   Download,
-  Flame,
   KeyRound,
-  Layers,
   Moon,
-  PenTool,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -21,6 +17,7 @@ import { LanguageSwitcher, useI18n } from '../i18n';
 import { AuthStorageMode, UserProfile } from '../types/auth';
 import { JlptLevel } from '../types/kanji';
 import { AppLanguage, LearnerStore, UserSettings } from '../types/tracking';
+import { MethodShowcaseDeck } from './MethodShowcaseDeck';
 
 interface MethodsSettingsViewProps {
   store: LearnerStore;
@@ -31,39 +28,6 @@ interface MethodsSettingsViewProps {
   onLoadDemo: () => void;
   onResetAll: () => void;
 }
-
-const PROVEN_METHODS = [
-  {
-    icon: Brain,
-    title: '1. SRS — Lặp lại ngắt quãng (Spaced Repetition)',
-    badge: 'Đánh bại đường cong quên lãng',
-    desc: 'Thuật toán SM-2 cải tiến tự động nhắc lại đúng lúc não chuẩn bị quên (10 phút → 1 ngày → 4 ngày → 10 ngày → 25 ngày → 60 ngày...). Bạn không bao giờ lãng phí thời gian ôn lại chữ đã thuộc lòng.',
-  },
-  {
-    icon: Sparkles,
-    title: '2. Chiết tự Bộ thủ + Âm Hán Việt (Heisig RTK + WaniKani)',
-    badge: 'Nhanh gấp 3x cho người Việt',
-    desc: 'Người Việt có lợi thế khổng lồ là Âm Hán Việt! Tách mọi chữ phức tạp thành 2–3 bộ thủ quen thuộc rồi ghép thành câu chuyện 3 giây (VD: 休 = Người 亻 tựa gốc cây 木 = HƯU / nghỉ ngơi).',
-  },
-  {
-    icon: PenTool,
-    title: '3. Motor Memory — Luyện viết từng bước 1 → 2 → 3 → 4',
-    badge: 'Chuẩn nét KanjiVG Nhật Bản',
-    desc: 'Viết theo đúng thứ tự nét kích hoạt trí nhớ vận động. App kiểm tra từng nét vẽ, báo lỗi ngay nếu viết ngược chiều hoặc sai thứ tự để hình khối chữ ăn sâu vào trí nhớ.',
-  },
-  {
-    icon: Layers,
-    title: '4. Active Recall & Học trong Ngữ cảnh Ngữ pháp',
-    badge: 'Nhớ cách dùng thực dụng',
-    desc: 'Thay vì nhìn thụ động, bạn phải tự kéo thông tin từ trí nhớ (Flashcard, chọn âm On/Kun trong từ ghép thật, điền chữ vào câu ngữ pháp JLPT N5–N1).',
-  },
-  {
-    icon: Flame,
-    title: '5. Chunking (5 chữ/lượt) & Chữa điểm yếu mục tiêu',
-    badge: 'Xóa sạch điểm mù cá nhân',
-    desc: 'Học nhóm nhỏ 5 chữ tránh quá tải nhận thức. Sau mỗi phiên học, hệ thống gom riêng chữ hay quên, cặp chữ hay nhầm (như 待 ↔ 持) vào Phòng khám điểm yếu để xử lý dứt điểm.',
-  },
-];
 
 export const MethodsSettingsView: React.FC<MethodsSettingsViewProps> = ({
   store,
@@ -161,75 +125,6 @@ export const MethodsSettingsView: React.FC<MethodsSettingsViewProps> = ({
     e.target.value = '';
   };
 
-  const methodsByLang =
-    lang === 'en'
-      ? [
-          {
-            icon: Brain,
-            title: '1. SRS — Spaced Repetition (SM-2)',
-            badge: 'Beats the forgetting curve',
-            desc: 'Schedules reviews right before you forget (10m → 1d → 4d → 10d → 25d → 60d+), focusing effort strictly on Kanji you still need.',
-          },
-          {
-            icon: Sparkles,
-            title: '2. Radicals & Phonetic Families (RTK + WaniKani)',
-            badge: '3x faster recall',
-            desc: 'Breaks complex Kanji into 175 core radicals and 505 phonetic-radical groups so you learn related characters together without mixing them up.',
-          },
-          {
-            icon: PenTool,
-            title: '3. Motor Memory — 1 → 2 → 3 → 4 Stroke Order',
-            badge: 'Official KanjiVG',
-            desc: 'Interactive stroke-by-stroke tracing and memory writing drills evaluate direction and stroke order to lock shapes into muscle memory.',
-          },
-          {
-            icon: Layers,
-            title: '4. Active Recall & Typing (Romaji → Kana)',
-            badge: 'True mastery',
-            desc: 'Type readings directly (e.g. gaku → がく) and solve JLPT context questions so recognition never turns into false familiarity.',
-          },
-          {
-            icon: Flame,
-            title: '5. Chunking (5/session) & Weakness Clinic',
-            badge: 'Zero blind spots',
-            desc: 'Learn in bite-sized 5-Kanji batches. Every mistake is logged and automatically surfaced in your personal Weakness Clinic.',
-          },
-        ]
-      : lang === 'ja'
-      ? [
-          {
-            icon: Brain,
-            title: '1. SRS（間隔反復アルゴリズム）',
-            badge: '忘却曲線を克服',
-            desc: '忘れる直前の最適なタイミング（10分 → 1日 → 4日 → 10日 → 25日…）で自動出題し、長期記憶へ定着させます。',
-          },
-          {
-            icon: Sparkles,
-            title: '2. 部首分解・同部首グループ学習',
-            badge: '体系的に暗記',
-            desc: '175の基本部首と505の類似・同音グループで関連漢字をまとめて整理し、混同を防ぎます。',
-          },
-          {
-            icon: PenTool,
-            title: '3. 正しい書き順（1 → 2 → 3 → 4）なぞり練習',
-            badge: 'KanjiVG準拠',
-            desc: '公式書き順番号とリアルタイム筆順チェックにより、手の動きで漢字の形をしっかり覚えられます。',
-          },
-          {
-            icon: Layers,
-            title: '4. アクティブリコール & ローマ字読み入力',
-            badge: '実戦的な定着',
-            desc: 'フラッシュカードに加え、読みの直接入力（例: gaku → がく）と文脈クイズで確かな実力を養います。',
-          },
-          {
-            icon: Flame,
-            title: '5. 5字ずつの分割学習 & 弱点クリニック',
-            badge: '苦手を集中的に解消',
-            desc: '1回5字の無理ないペースで学習。間違えた漢字や似た漢字ペアを自動で抽出し、重点的に復習できます。',
-          },
-        ]
-      : PROVEN_METHODS;
-
   return (
     <div>
       <div className="section-header">
@@ -239,33 +134,8 @@ export const MethodsSettingsView: React.FC<MethodsSettingsViewProps> = ({
         </div>
       </div>
 
-      {/* 5 Proven Methods */}
-      <div className="card" style={{ marginBottom: 20 }}>
-        <h2 style={{ margin: '0 0 14px', fontSize: 16.5, fontWeight: 800 }}>
-          {lang === 'en'
-            ? '5 Science-Backed Kanji Methods Built into KanjiSensei'
-            : lang === 'ja'
-            ? 'KanjiSensei に組み込まれた5つの科学的学習法'
-            : '5 phương pháp học Hán tự nhanh – nhớ lâu được áp dụng trong KanjiSensei'}
-        </h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 12 }}>
-          {methodsByLang.map((m, idx) => {
-            const Icon = m.icon;
-            return (
-              <div key={idx} className="card-subtle" style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <Icon size={18} color="var(--accent)" />
-                  <span className="pill status-review" style={{ fontSize: 10.5 }}>
-                    {m.badge}
-                  </span>
-                </div>
-                <strong style={{ fontSize: 14 }}>{m.title}</strong>
-                <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>{m.desc}</div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
+      {/* Interactive 5 Methods Flashcards + Bespoke SVG Charts */}
+      <MethodShowcaseDeck lang={lang} />
 
       {/* Settings & Long-Term Data Management */}
       <div className="equal-two-col">
