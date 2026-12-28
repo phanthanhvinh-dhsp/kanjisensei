@@ -1,0 +1,26 @@
+{
+  "name": "KanjiSensei — Học Hán Tự Tiếng Nhật N5–N1",
+  "short_name": "KanjiSensei",
+  "description": "Ứng dụng học 2.185 Hán tự JLPT N5–N1: số nét chuẩn KanjiVG, vẽ tay tìm chữ, gõ Romaji→Hiragana, SRS và Bảng xếp hạng.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f3f6fb",
+  "theme_color": "#122b54",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

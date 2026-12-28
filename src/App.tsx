@@ -1,0 +1,781 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BarChart3,
+  BookOpen,
+  CalendarDays,
+  GraduationCap,
+  Layers,
+  LogOut,
+  LucideIcon,
+  Moon,
+  Settings,
+  ShieldCheck,
+  Sun,
+  Trophy,
+  User,
+} from 'lucide-react';
+import { AdminPanelView } from './components/AdminPanelView';
+import { AnalyticsView } from './components/AnalyticsView';
+import { AttendanceView } from './components/AttendanceView';
+import { AuthView } from './components/AuthView';
+import { DashboardView } from './components/DashboardView';
+import { HandwritingPadModal } from './components/HandwritingPadModal';
+import { KanjiDetailModal } from './components/KanjiDetailModal';
+import { KanjiExplorerView } from './components/KanjiExplorerView';
+import { LeaderboardView } from './components/LeaderboardView';
+import { MethodsSettingsView } from './components/MethodsSettingsView';
+import { RadicalsAndFamiliesView } from './components/RadicalsAndFamiliesView';
+import { LaunchStudyRequest, StudyArenaView } from './components/StudyArenaView';
+import { ALL_KANJI, KANJI_BY_ID } from './data';
+import { analyzeLearnerProfile } from './engine/analytics';
+import {
+  detectStorageMode,
+  fetchAdminOverview,
+  logoutAccount,
+  restoreSession,
+  saveUserProgress,
+} from './engine/authClient';
+import { isAgentNoteStale, runProgressNoteAgent } from './engine/progressAgent';
+import { createInitialProgress, SkillKind } from './engine/srs';
+import {
+  appendSessionRecord,
+  buildDemoLearnerStore,
+  createEmptyStore,
+  recordReviewAction,
+} from './engine/storage';
+import { LanguageSwitcher, useI18n } from './i18n';
+import { AuthSession, AuthStorageMode, UserProfile } from './types/auth';
+import { JlptLevel, KanjiItem } from './types/kanji';
+import {
+  LearnerStore,
+  MistakeCategory,
+  MistakeEvent,
+  ReviewRating,
+  StudyMode,
+  StudySessionRecord,
+  UserSettings,
+} from './types/tracking';
+
+type NavTab =
+  | 'dashboard'
+  | 'explorer'
+  | 'families'
+  | 'study'
+  | 'attendance'
+  | 'leaderboard'
+  | 'analytics'
+  | 'methods'
+  | 'admin';
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'U';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+export default function App() {
+  const { lang, setLang, t, locale } = useI18n();
+  const [authReady, setAuthReady] = useState(false);
+  const [storageMode, setStorageMode] = useState<AuthStorageMode>('local');
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [adminUserCount, setAdminUserCount] = useState<number | undefined>(undefined);
+
+  const [store, setStore] = useState<LearnerStore>(() => createEmptyStore());
+  const storeRef = useRef<LearnerStore>(store);
+  storeRef.current = store;
+  const userIdRef = useRef<string | null>(null);
+  const skipNextSaveRef = useRef<boolean>(true);
+
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [explorerLevel, setExplorerLevel] = useState<JlptLevel | 'ALL'>('N5');
+  const [explorerRadical, setExplorerRadical] = useState<string>('');
+  const [explorerQuery, setExplorerQuery] = useState<string>('');
+  const [selectedKanji, setSelectedKanji] = useState<KanjiItem | null>(null);
+  const [showHandwriting, setShowHandwriting] = useState<boolean>(false);
+  const [launchRequest, setLaunchRequest] = useState<LaunchStudyRequest | null>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      const mode = await detectStorageMode();
+      if (!active) return;
+      setStorageMode(mode);
+      const session = await restoreSession();
+      if (!active) return;
+      if (session) {
+        skipNextSaveRef.current = true;
+        userIdRef.current = session.user.id;
+        setCurrentUser(session.user);
+        setStore(session.store);
+        setStorageMode(session.storageMode);
+        if (session.store.settings?.language) {
+          setLang(session.store.settings.language);
+        }
+        if (session.user.role === 'admin') {
+          fetchAdminOverview()
+            .then((ov) => active && setAdminUserCount(ov.totalUsers))
+            .catch(() => undefined);
+        }
+      }
+      setAuthReady(true);
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', store.settings.theme);
+    if (!currentUser) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      saveUserProgress(storeRef.current)
+        .then((updated) => {
+          if (updated && updated.id === userIdRef.current) {
+            setCurrentUser(updated);
+          }
+        })
+        .catch((err) => console.warn('Không thể đồng bộ tiến độ:', err));
+    }, 320);
+    return () => window.clearTimeout(timer);
+  }, [store, currentUser?.id]);
+
+  const handleAuthenticated = (session: AuthSession) => {
+    skipNextSaveRef.current = true;
+    userIdRef.current = session.user.id;
+    setStorageMode(session.storageMode);
+    setCurrentUser(session.user);
+    setStore(session.store);
+    setSelectedKanji(null);
+    setLaunchRequest(null);
+    setExplorerRadical('');
+    setExplorerQuery('');
+    setExplorerLevel(session.user.targetJlpt || 'N5');
+    setActiveTab(session.user.role === 'admin' ? 'admin' : 'dashboard');
+    if (session.user.role === 'admin') {
+      fetchAdminOverview()
+        .then((ov) => setAdminUserCount(ov.totalUsers))
+        .catch(() => undefined);
+    } else {
+      setAdminUserCount(undefined);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (currentUser) {
+      try {
+        await saveUserProgress(storeRef.current);
+      } catch {
+        // ignore save error on exit
+      }
+    }
+    await logoutAccount();
+    skipNextSaveRef.current = true;
+    userIdRef.current = null;
+    setCurrentUser(null);
+    setStore(createEmptyStore());
+    setSelectedKanji(null);
+    setLaunchRequest(null);
+    setAdminUserCount(undefined);
+    setActiveTab('dashboard');
+  };
+
+  const analytics = useMemo(() => analyzeLearnerProfile(store, lang), [store, lang]);
+
+  // Dedicated Progress Note Agent updater (auto-generates trilingual VI/EN/JA notes)
+  const attachAgentNote = (
+    targetStore: LearnerStore,
+    opts?: {
+      trigger?: 'session_complete' | 'review_update' | 'manual_refresh' | 'auto_sync';
+      session?: StudySessionRecord;
+      appendHistory?: boolean;
+    }
+  ): LearnerStore => {
+    const note = runProgressNoteAgent(targetStore, {
+      trigger: opts?.trigger ?? 'auto_sync',
+      session: opts?.session,
+    });
+    const prevHistory = targetStore.agentHistory || [];
+    const nextHistory =
+      opts?.appendHistory !== false
+        ? [note, ...prevHistory.filter((h) => h.sessionId !== note.sessionId || !note.sessionId)].slice(0, 12)
+        : prevHistory.length > 0
+        ? [note, ...prevHistory.slice(1)]
+        : [note];
+    return {
+      ...targetStore,
+      agentNote: note,
+      agentHistory: nextHistory,
+    };
+  };
+
+  // Auto-sync Progress Agent when an existing user signs in with missing/stale notes
+  useEffect(() => {
+    if (!currentUser) return;
+    if (isAgentNoteStale(store)) {
+      const updated = attachAgentNote(store, { trigger: 'auto_sync', appendHistory: !store.agentNote });
+      storeRef.current = updated;
+      setStore(updated);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id]);
+
+  const handleRefreshAgentNote = () => {
+    setStore((prev) => {
+      const updated = attachAgentNote(prev, { trigger: 'manual_refresh', appendHistory: false });
+      storeRef.current = updated;
+      return updated;
+    });
+  };
+
+  const handleStartStudy = (mode: StudyMode, opts?: { level?: JlptLevel; kanjiIds?: string[] }) => {
+    setLaunchRequest({
+      mode,
+      level: opts?.level,
+      kanjiIds: opts?.kanjiIds,
+      nonce: Date.now() + Math.random(),
+    });
+    setActiveTab('study');
+  };
+
+  const handleRecordReview = (params: {
+    kanjiId: string;
+    rating: ReviewRating;
+    skill: SkillKind;
+    responseMs?: number;
+    mistake?: { category: MistakeCategory; detail: string; confusedWith?: string };
+    isWritingPractice?: boolean;
+  }): { createdMistake?: MistakeEvent; prevStatus: string; nextStatus: string } => {
+    const res = recordReviewAction(storeRef.current, params);
+    storeRef.current = res.nextStore;
+    setStore(res.nextStore);
+    return {
+      createdMistake: res.createdMistake,
+      prevStatus: res.prevStatus,
+      nextStatus: res.nextStatus,
+    };
+  };
+
+  const handleCompleteSession = (session: StudySessionRecord) => {
+    setStore((prev) => {
+      const withSession = appendSessionRecord(prev, session);
+      const withAgent = attachAgentNote(withSession, {
+        trigger: 'session_complete',
+        session,
+        appendHistory: true,
+      });
+      storeRef.current = withAgent;
+      return withAgent;
+    });
+  };
+
+  const handleToggleBookmark = (kanjiId: string) => {
+    setStore((prev) => {
+      const cur = prev.progress[kanjiId] || createInitialProgress(kanjiId);
+      return {
+        ...prev,
+        progress: {
+          ...prev.progress,
+          [kanjiId]: { ...cur, bookmarked: !cur.bookmarked },
+        },
+      };
+    });
+  };
+
+  const handleUpdateNote = (kanjiId: string, userNote: string) => {
+    setStore((prev) => {
+      const cur = prev.progress[kanjiId] || createInitialProgress(kanjiId);
+      return {
+        ...prev,
+        progress: {
+          ...prev.progress,
+          [kanjiId]: { ...cur, userNote },
+        },
+      };
+    });
+  };
+
+  const handleQuickLogPractice = (kanjiId: string, rating: ReviewRating, isWriting: boolean, mistakes = 0) => {
+    handleRecordReview({
+      kanjiId,
+      rating,
+      skill: isWriting ? 'writing' : 'meaning',
+      isWritingPractice: isWriting,
+      mistake:
+        isWriting && mistakes >= 2
+          ? {
+              category: 'stroke_order',
+              detail: `Gặp ${mistakes} lỗi nét khi tập viết chữ 「${kanjiId}」 trong Kanji Studio.`,
+            }
+          : undefined,
+    });
+    const refreshed = attachAgentNote(storeRef.current, {
+      trigger: 'review_update',
+      appendHistory: false,
+    });
+    storeRef.current = refreshed;
+    setStore(refreshed);
+  };
+
+  const handleUpdateSettings = (partial: Partial<UserSettings>) => {
+    setStore((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...partial },
+    }));
+  };
+
+  // Global keyboard shortcuts: '/' focuses search, 'Escape' closes open modals
+  useEffect(() => {
+    if (!currentUser) return;
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (showHandwriting) {
+          setShowHandwriting(false);
+          return;
+        }
+        if (selectedKanji) {
+          setSelectedKanji(null);
+          return;
+        }
+      }
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        if (activeTab !== 'dashboard' && activeTab !== 'explorer') {
+          setActiveTab('explorer');
+          window.setTimeout(() => searchInputRef.current?.focus(), 40);
+        } else {
+          searchInputRef.current?.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [currentUser, activeTab, selectedKanji, showHandwriting]);
+
+  const handleCreateDeck = (name: string, kanjiIds: string[] = []) => {
+    const clean = name.trim().slice(0, 48);
+    if (!clean) return;
+    const newDeck = {
+      id: `deck_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: clean,
+      kanjiIds: Array.from(new Set(kanjiIds)),
+      createdAt: Date.now(),
+    };
+    setStore((prev) => ({
+      ...prev,
+      customDecks: [...(prev.customDecks || []), newDeck],
+    }));
+  };
+
+  const handleDeleteDeck = (deckId: string) => {
+    setStore((prev) => ({
+      ...prev,
+      customDecks: (prev.customDecks || []).filter((d) => d.id !== deckId),
+    }));
+  };
+
+  const handleToggleKanjiInDeck = (deckId: string, kanjiId: string) => {
+    setStore((prev) => ({
+      ...prev,
+      customDecks: (prev.customDecks || []).map((d) => {
+        if (d.id !== deckId) return d;
+        const exists = d.kanjiIds.includes(kanjiId);
+        return {
+          ...d,
+          kanjiIds: exists ? d.kanjiIds.filter((id) => id !== kanjiId) : [...d.kanjiIds, kanjiId],
+        };
+      }),
+    }));
+  };
+
+  const handleLoadDemo = () => {
+    const demo = buildDemoLearnerStore();
+    demo.settings.learnerName = storeRef.current.settings.learnerName || currentUser?.fullName || demo.settings.learnerName;
+    demo.settings.avatarDataUrl = storeRef.current.settings.avatarDataUrl;
+    demo.settings.bio = storeRef.current.settings.bio;
+    demo.customDecks = storeRef.current.customDecks || [];
+    const withAgent = attachAgentNote(demo, {
+      trigger: 'session_complete',
+      session: demo.sessions[0],
+      appendHistory: true,
+    });
+    storeRef.current = withAgent;
+    setStore(withAgent);
+  };
+
+  const handleResetAll = () => {
+    const empty = createEmptyStore();
+    empty.settings.learnerName = storeRef.current.settings.learnerName || currentUser?.fullName || empty.settings.learnerName;
+    empty.settings.targetJlpt = storeRef.current.settings.targetJlpt || currentUser?.targetJlpt || 'N5';
+    empty.settings.avatarDataUrl = storeRef.current.settings.avatarDataUrl;
+    empty.settings.bio = storeRef.current.settings.bio;
+    empty.customDecks = storeRef.current.customDecks || [];
+    setStore(empty);
+  };
+
+  if (!authReady) {
+    return (
+      <div className="auth-page" style={{ alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ textAlign: 'center' }}>
+          <div className="brand-seal brand-seal-navy" style={{ width: 52, height: 52, fontSize: 26, margin: '0 auto 12px' }}>
+            漢
+          </div>
+          <div style={{ fontWeight: 700, fontSize: 15 }}>{t('loadingApp')}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return <AuthView storageMode={storageMode} onAuthenticated={handleAuthenticated} />;
+  }
+
+  const navItems: Array<{
+    id: NavTab;
+    label: string;
+    shortLabel: string;
+    icon: LucideIcon;
+    badge?: string | number;
+    badgeAlert?: boolean;
+  }> = [
+    { id: 'dashboard', label: t('navHome'), shortLabel: t('navHomeShort'), icon: User },
+    { id: 'explorer', label: t('navExplorer'), shortLabel: t('navExplorer'), icon: BookOpen },
+    { id: 'families', label: t('navFamilies'), shortLabel: t('navFamilies'), icon: Layers },
+    {
+      id: 'study',
+      label: t('navStudy'),
+      shortLabel: t('navStudy'),
+      icon: GraduationCap,
+      badge: analytics.dueNowCount > 0 ? analytics.dueNowCount : undefined,
+      badgeAlert: analytics.dueNowCount > 0,
+    },
+    {
+      id: 'attendance',
+      label: t('navAttendance'),
+      shortLabel: t('navAttendance'),
+      icon: CalendarDays,
+      badge: analytics.currentStreak > 0 ? `${analytics.currentStreak}d` : undefined,
+    },
+    {
+      id: 'leaderboard',
+      label: t('navLeaderboard'),
+      shortLabel: t('navLeaderboard'),
+      icon: Trophy,
+    },
+    {
+      id: 'analytics',
+      label: t('navAnalytics'),
+      shortLabel: t('navAnalytics'),
+      icon: BarChart3,
+    },
+    ...(currentUser.role === 'admin'
+      ? [
+          {
+            id: 'admin' as NavTab,
+            label: t('navAdmin'),
+            shortLabel: t('navAdmin'),
+            icon: ShieldCheck,
+            badge: adminUserCount,
+            badgeAlert: true,
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="app-shell">
+      {/* Clean Deep Navy Top Navbar */}
+      <header className="topbar">
+        <div className="topbar-inner">
+          <button
+            type="button"
+            className="topbar-brand"
+            onClick={() => setActiveTab('dashboard')}
+          >
+            <div className="brand-seal">漢</div>
+            <div>
+              <div className="brand-title">KanjiSensei</div>
+              <div className="brand-sub">
+                {t('brandSub', { count: ALL_KANJI.length.toLocaleString(locale) })}
+              </div>
+            </div>
+          </button>
+
+          <nav className="topbar-nav" aria-label="Main navigation">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`topnav-btn ${isActive ? 'active' : ''}`}
+                  onClick={() => setActiveTab(item.id)}
+                >
+                  <Icon size={15} />
+                  <span>{item.label}</span>
+                  {item.badge !== undefined && (
+                    <span className={`topnav-badge ${item.badgeAlert ? 'alert' : ''}`}>
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="topbar-actions">
+            <LanguageSwitcher
+              variant="topbar"
+              onChangeExtra={(nextLang) => handleUpdateSettings({ language: nextLang })}
+            />
+
+            <button
+              type="button"
+              className="topbar-user-pill"
+              onClick={() => setActiveTab('dashboard')}
+              title={`${store.settings.learnerName} (@${currentUser.username})`}
+            >
+              {store.settings.avatarDataUrl ? (
+                <img
+                  src={store.settings.avatarDataUrl}
+                  alt={store.settings.learnerName}
+                  className="topbar-user-avatar-img"
+                />
+              ) : (
+                <span className="topbar-user-avatar">{getInitials(store.settings.learnerName)}</span>
+              )}
+              <span className="topbar-user-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                @{currentUser.username}
+              </span>
+              {currentUser.role === 'admin' && (
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    padding: '1px 5px',
+                    borderRadius: 999,
+                    background: '#f59e0b',
+                    color: '#0f1f3d',
+                  }}
+                >
+                  ADMIN
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className={`topbar-icon-btn ${activeTab === 'methods' ? 'active' : ''}`}
+              onClick={() => setActiveTab('methods')}
+              title={t('navSettings')}
+              aria-label={t('navSettings')}
+            >
+              <Settings size={16} />
+            </button>
+
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              onClick={() =>
+                handleUpdateSettings({ theme: store.settings.theme === 'light' ? 'dark' : 'light' })
+              }
+              title={t('toggleTheme')}
+              aria-label={t('toggleTheme')}
+            >
+              {store.settings.theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+            </button>
+
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              onClick={handleLogout}
+              title={t('logout')}
+              aria-label={t('logout')}
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="main-area">
+        {activeTab === 'dashboard' && (
+          <DashboardView
+            store={store}
+            currentUser={currentUser}
+            analytics={analytics}
+            searchInputRef={searchInputRef}
+            onUpdateSettings={handleUpdateSettings}
+            onStartStudy={handleStartStudy}
+            onOpenLevelExplorer={(lvl) => {
+              setExplorerRadical('');
+              setExplorerQuery('');
+              setExplorerLevel(lvl);
+              setActiveTab('explorer');
+            }}
+            onQuickSearchToExplorer={(q) => {
+              setExplorerRadical('');
+              setExplorerLevel('ALL');
+              setExplorerQuery(q);
+              setActiveTab('explorer');
+            }}
+            onOpenHandwriting={() => setShowHandwriting(true)}
+            onSelectKanji={(k) => setSelectedKanji(k)}
+            onOpenAttendance={() => setActiveTab('attendance')}
+            onOpenAnalytics={() => setActiveTab('analytics')}
+            onRefreshAgentNote={handleRefreshAgentNote}
+            onLoadDemo={handleLoadDemo}
+          />
+        )}
+
+        {activeTab === 'explorer' && (
+          <KanjiExplorerView
+            store={store}
+            initialLevel={explorerLevel}
+            initialRadical={explorerRadical}
+            initialQuery={explorerQuery}
+            searchInputRef={searchInputRef}
+            onClearRadical={() => setExplorerRadical('')}
+            onSelectKanji={(k) => setSelectedKanji(k)}
+            onStartStudy={handleStartStudy}
+            onOpenHandwriting={() => setShowHandwriting(true)}
+            onCreateDeck={handleCreateDeck}
+            onDeleteDeck={handleDeleteDeck}
+          />
+        )}
+
+        {activeTab === 'families' && (
+          <RadicalsAndFamiliesView
+            store={store}
+            onSelectKanji={(k) => setSelectedKanji(k)}
+            onFilterByRadical={(sym) => {
+              setExplorerRadical(sym);
+              setExplorerQuery('');
+              setExplorerLevel('ALL');
+              setActiveTab('explorer');
+            }}
+            onStartStudy={handleStartStudy}
+          />
+        )}
+
+        {activeTab === 'study' && (
+          <StudyArenaView
+            store={store}
+            analytics={analytics}
+            launchRequest={launchRequest}
+            onClearLaunch={() => setLaunchRequest(null)}
+            onRecordReview={handleRecordReview}
+            onCompleteSession={handleCompleteSession}
+            onOpenKanjiDetail={(k) => setSelectedKanji(k)}
+            onGoToAnalytics={() => setActiveTab('analytics')}
+          />
+        )}
+
+        {activeTab === 'attendance' && (
+          <AttendanceView
+            store={store}
+            analytics={analytics}
+            onStartStudy={(mode) => handleStartStudy(mode, { level: store.settings.targetJlpt })}
+          />
+        )}
+
+        {activeTab === 'leaderboard' && <LeaderboardView currentUser={currentUser} />}
+
+        {activeTab === 'analytics' && (
+          <AnalyticsView
+            store={store}
+            analytics={analytics}
+            onSelectKanji={(k) => setSelectedKanji(k)}
+            onStartStudy={handleStartStudy}
+            onLoadDemo={handleLoadDemo}
+          />
+        )}
+
+        {activeTab === 'admin' && currentUser.role === 'admin' && (
+          <AdminPanelView
+            currentUser={currentUser}
+            onUserCountChange={(c) => setAdminUserCount(c)}
+          />
+        )}
+
+        {activeTab === 'methods' && (
+          <MethodsSettingsView
+            store={store}
+            currentUser={currentUser}
+            storageMode={storageMode}
+            onUpdateSettings={handleUpdateSettings}
+            onImportStore={(imported) => setStore(imported)}
+            onLoadDemo={handleLoadDemo}
+            onResetAll={handleResetAll}
+          />
+        )}
+      </main>
+
+      {/* Mobile Bottom Navigation */}
+      <nav className="mobile-tabs">
+        {navItems.slice(0, 6).map((item) => {
+          const Icon = item.icon;
+          const active = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              style={{
+                background: 'none',
+                border: 'none',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 2,
+                fontSize: 10,
+                fontWeight: 700,
+                color: active ? 'var(--accent)' : 'var(--text-muted)',
+                padding: '4px 4px',
+              }}
+            >
+              <Icon size={17} />
+              <span>{item.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Kanji Detail Studio Modal */}
+      {selectedKanji && (
+        <KanjiDetailModal
+          kanji={selectedKanji}
+          progress={store.progress[selectedKanji.id]}
+          customDecks={store.customDecks || []}
+          onClose={() => setSelectedKanji(null)}
+          onSelectOtherKanji={(id) => {
+            const found = KANJI_BY_ID[id];
+            if (found) setSelectedKanji(found);
+          }}
+          onToggleBookmark={handleToggleBookmark}
+          onToggleInDeck={handleToggleKanjiInDeck}
+          onCreateDeckWithKanji={(name, kanjiId) => handleCreateDeck(name, [kanjiId])}
+          onUpdateNote={handleUpdateNote}
+          onQuickLogPractice={handleQuickLogPractice}
+        />
+      )}
+
+      {/* Offline Handwriting Search Modal */}
+      {showHandwriting && (
+        <HandwritingPadModal
+          onClose={() => setShowHandwriting(false)}
+          onSelectKanji={(k) => setSelectedKanji(k)}
+        />
+      )}
+    </div>
+  );
+}
