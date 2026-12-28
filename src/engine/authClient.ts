@@ -18,6 +18,55 @@ import { createEmptyStore, DEFAULT_SETTINGS } from './storage';
 
 const TOKEN_STORAGE_KEY = 'kanji_sensei_auth_token_v1';
 const LOCAL_DB_KEY = 'kanji_sensei_local_auth_db_v1';
+const OFFLINE_SNAPSHOT_KEY = 'kanji_sensei_offline_snapshot_v1';
+
+export interface CachedOfflineSnapshot {
+  token: string;
+  user: UserProfile;
+  store: LearnerStore;
+  savedAt: number;
+  pendingSync: boolean;
+}
+
+class ApiHttpError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiHttpError';
+    this.status = status;
+  }
+}
+
+export function getCachedSessionSnapshot(): CachedOfflineSnapshot | null {
+  try {
+    const token = getStoredToken();
+    if (!token) return null;
+    const raw = localStorage.getItem(OFFLINE_SNAPSHOT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedOfflineSnapshot;
+    if (!parsed || parsed.token !== token || !parsed.user || !parsed.store) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCachedSessionSnapshot(snap: CachedOfflineSnapshot | null): void {
+  try {
+    if (!snap) {
+      localStorage.removeItem(OFFLINE_SNAPSHOT_KEY);
+      return;
+    }
+    localStorage.setItem(OFFLINE_SNAPSHOT_KEY, JSON.stringify(snap));
+  } catch {
+    // Ignore storage quota errors gracefully
+  }
+}
+
+export function hasPendingOfflineSync(): boolean {
+  const snap = getCachedSessionSnapshot();
+  return Boolean(snap?.pendingSync);
+}
 
 interface LocalDbUser extends UserProfile {
   passwordHash: string;
@@ -244,6 +293,10 @@ export function setStoredToken(token: string | null): void {
 }
 
 export async function detectStorageMode(forceRefresh = false): Promise<AuthStorageMode> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    cachedMode = 'local';
+    return 'local';
+  }
   if (cachedMode && !forceRefresh) return cachedMode;
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
     cachedMode = 'local';
@@ -256,7 +309,7 @@ export async function detectStorageMode(forceRefresh = false): Promise<AuthStora
       window.location.hostname !== '127.0.0.1' &&
       window.location.hostname !== 'localhost';
     const timer = setTimeout(() => controller.abort(), isRemote ? 10000 : 2500);
-    const res = await fetch('/api/health', { signal: controller.signal });
+    const res = await fetch('/api/health', { signal: controller.signal, cache: 'no-store' });
     clearTimeout(timer);
     if (res.ok) {
       const data = await res.json();
@@ -266,7 +319,7 @@ export async function detectStorageMode(forceRefresh = false): Promise<AuthStora
       }
     }
   } catch {
-    // fallback cleanly to local multi-user DB
+    // fallback cleanly to local/offline mode
   }
   cachedMode = 'local';
   return 'local';
@@ -282,7 +335,7 @@ async function apiFetch<T>(path: string, opts: RequestInit = {}): Promise<T> {
   const res = await fetch(path, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Yêu cầu thất bại (${res.status})`);
+    throw new ApiHttpError(data.error || `Yêu cầu thất bại (${res.status})`, res.status);
   }
   return data as T;
 }
@@ -313,19 +366,118 @@ function validateLocalFields(
 // PUBLIC AUTH & PROGRESS API
 // ========================================================
 
+export type BackgroundSyncResult =
+  | { status: 'offline' }
+  | { status: 'unauthorized' }
+  | { status: 'local_only' }
+  | { status: 'synced_pushed'; user: UserProfile; store: LearnerStore }
+  | { status: 'synced_pulled'; user: UserProfile; store: LearnerStore };
+
+export async function syncSessionWithServer(): Promise<BackgroundSyncResult> {
+  const token = getStoredToken();
+  if (!token) return { status: 'unauthorized' };
+  if (token.startsWith('loc_')) return { status: 'local_only' };
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return { status: 'offline' };
+  }
+
+  const mode = await detectStorageMode(true);
+  if (mode !== 'server') return { status: 'offline' };
+
+  const cached = getCachedSessionSnapshot();
+  if (cached && cached.pendingSync) {
+    try {
+      const pushed = await apiFetch<{ ok: boolean; user: UserProfile }>('/api/progress', {
+        method: 'PUT',
+        body: JSON.stringify({ store: cached.store }),
+      });
+      const updatedUser = pushed.user || cached.user;
+      writeCachedSessionSnapshot({
+        token,
+        user: updatedUser,
+        store: cached.store,
+        savedAt: Date.now(),
+        pendingSync: false,
+      });
+      return { status: 'synced_pushed', user: updatedUser, store: cached.store };
+    } catch (err) {
+      if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
+        setStoredToken(null);
+        writeCachedSessionSnapshot(null);
+        return { status: 'unauthorized' };
+      }
+      return { status: 'offline' };
+    }
+  }
+
+  try {
+    const data = await apiFetch<{ user: UserProfile; store: LearnerStore }>('/api/auth/me');
+    writeCachedSessionSnapshot({
+      token,
+      user: data.user,
+      store: data.store,
+      savedAt: Date.now(),
+      pendingSync: false,
+    });
+    return { status: 'synced_pulled', user: data.user, store: data.store };
+  } catch (err) {
+    if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
+      setStoredToken(null);
+      writeCachedSessionSnapshot(null);
+      return { status: 'unauthorized' };
+    }
+    return { status: 'offline' };
+  }
+}
+
 export async function restoreSession(): Promise<AuthSession | null> {
-  const mode = await detectStorageMode();
   const token = getStoredToken();
   if (!token) return null;
 
+  // Instant offline restore if network is unavailable
+  const cached = getCachedSessionSnapshot();
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (cached) {
+      return { token, user: cached.user, store: cached.store, storageMode: 'local' };
+    }
+  }
+
+  const mode = await detectStorageMode();
   if (mode === 'server') {
+    if (cached && cached.pendingSync) {
+      const synced = await syncSessionWithServer();
+      if (synced.status === 'synced_pushed') {
+        return { token, user: synced.user, store: synced.store, storageMode: 'server' };
+      }
+      if (synced.status === 'unauthorized') return null;
+      return { token, user: cached.user, store: cached.store, storageMode: 'local' };
+    }
     try {
       const data = await apiFetch<{ user: UserProfile; store: LearnerStore }>('/api/auth/me');
+      writeCachedSessionSnapshot({
+        token,
+        user: data.user,
+        store: data.store,
+        savedAt: Date.now(),
+        pendingSync: false,
+      });
       return { token, user: data.user, store: data.store, storageMode: 'server' };
-    } catch {
-      setStoredToken(null);
+    } catch (err) {
+      if (err instanceof ApiHttpError && (err.status === 401 || err.status === 403)) {
+        setStoredToken(null);
+        writeCachedSessionSnapshot(null);
+        return null;
+      }
+      if (cached) {
+        return { token, user: cached.user, store: cached.store, storageMode: 'local' };
+      }
       return null;
     }
+  }
+
+  // Offline / unreachable server: preserve server-authenticated user seamlessly via cached snapshot!
+  if (cached) {
+    return { token, user: cached.user, store: cached.store, storageMode: 'local' };
   }
 
   const db = await loadLocalDb();
@@ -357,6 +509,13 @@ export async function registerAccount(params: {
       body: JSON.stringify(params),
     });
     setStoredToken(data.token);
+    writeCachedSessionSnapshot({
+      token: data.token,
+      user: data.user,
+      store: data.store,
+      savedAt: Date.now(),
+      pendingSync: false,
+    });
     return { ...data, storageMode: 'server' };
   }
 
@@ -386,7 +545,15 @@ export async function registerAccount(params: {
   db.sessions[token] = { userId, createdAt: now, expiresAt: now + 30 * 86400000 };
   saveLocalDb(db);
   setStoredToken(token);
-  return { token, user: sanitizeLocalUser(newUser), store: initStore, storageMode: 'local' };
+  const safeUser = sanitizeLocalUser(newUser);
+  writeCachedSessionSnapshot({
+    token,
+    user: safeUser,
+    store: initStore,
+    savedAt: Date.now(),
+    pendingSync: false,
+  });
+  return { token, user: safeUser, store: initStore, storageMode: 'local' };
 }
 
 export async function loginAccount(identifier: string, password: string): Promise<AuthSession> {
@@ -397,6 +564,13 @@ export async function loginAccount(identifier: string, password: string): Promis
       body: JSON.stringify({ identifier, password }),
     });
     setStoredToken(data.token);
+    writeCachedSessionSnapshot({
+      token: data.token,
+      user: data.user,
+      store: data.store,
+      savedAt: Date.now(),
+      pendingSync: false,
+    });
     return { ...data, storageMode: 'server' };
   }
 
@@ -421,56 +595,106 @@ export async function loginAccount(identifier: string, password: string): Promis
   db.sessions[token] = { userId: user.id, createdAt: now, expiresAt: now + 30 * 86400000 };
   saveLocalDb(db);
   setStoredToken(token);
+  const safeUser = sanitizeLocalUser(user);
+  writeCachedSessionSnapshot({
+    token,
+    user: safeUser,
+    store: db.stores[user.id],
+    savedAt: Date.now(),
+    pendingSync: false,
+  });
   return {
     token,
-    user: sanitizeLocalUser(user),
+    user: safeUser,
     store: db.stores[user.id],
     storageMode: 'local',
   };
 }
 
 export async function logoutAccount(): Promise<void> {
-  const mode = await detectStorageMode();
   const token = getStoredToken();
-  if (mode === 'server') {
-    try {
-      await apiFetch('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // ignore
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    const mode = await detectStorageMode();
+    if (mode === 'server') {
+      try {
+        await apiFetch('/api/auth/logout', { method: 'POST' });
+      } catch {
+        // ignore offline logout errors
+      }
+    } else if (token) {
+      const db = await loadLocalDb();
+      delete db.sessions[token];
+      saveLocalDb(db);
     }
-  } else if (token) {
-    const db = await loadLocalDb();
-    delete db.sessions[token];
-    saveLocalDb(db);
   }
   setStoredToken(null);
+  writeCachedSessionSnapshot(null);
 }
 
 export async function saveUserProgress(store: LearnerStore): Promise<UserProfile | null> {
-  const mode = await detectStorageMode();
   const token = getStoredToken();
   if (!token) return null;
 
-  if (mode === 'server') {
-    const res = await apiFetch<{ ok: boolean; user: UserProfile }>('/api/progress', {
-      method: 'PUT',
-      body: JSON.stringify({ store }),
+  // 1. Always persist immediately into local offline snapshot so zero progress is ever lost
+  const existingSnap = getCachedSessionSnapshot();
+  let updatedLocalUser: UserProfile | null = existingSnap ? { ...existingSnap.user } : null;
+  if (updatedLocalUser) {
+    if (store.settings?.targetJlpt) updatedLocalUser.targetJlpt = store.settings.targetJlpt;
+    if (store.settings?.learnerName && store.settings.learnerName.trim().length >= 2) {
+      updatedLocalUser.fullName = store.settings.learnerName.trim().slice(0, 60);
+    }
+    writeCachedSessionSnapshot({
+      token,
+      user: updatedLocalUser,
+      store,
+      savedAt: Date.now(),
+      pendingSync: !token.startsWith('loc_'),
     });
-    return res.user;
   }
 
-  const db = await loadLocalDb();
-  const sess = db.sessions[token];
-  if (!sess) return null;
-  const user = db.users.find((u) => u.id === sess.userId);
-  if (!user) return null;
-  db.stores[user.id] = store;
-  if (store.settings?.targetJlpt) user.targetJlpt = store.settings.targetJlpt;
-  if (store.settings?.learnerName && store.settings.learnerName.trim().length >= 2) {
-    user.fullName = store.settings.learnerName.trim().slice(0, 60);
+  // 2. If local-only account, also write to local multi-user DB
+  if (token.startsWith('loc_')) {
+    const db = await loadLocalDb();
+    const sess = db.sessions[token];
+    if (!sess) return updatedLocalUser;
+    const user = db.users.find((u) => u.id === sess.userId);
+    if (!user) return updatedLocalUser;
+    db.stores[user.id] = store;
+    if (store.settings?.targetJlpt) user.targetJlpt = store.settings.targetJlpt;
+    if (store.settings?.learnerName && store.settings.learnerName.trim().length >= 2) {
+      user.fullName = store.settings.learnerName.trim().slice(0, 60);
+    }
+    saveLocalDb(db);
+    return sanitizeLocalUser(user);
   }
-  saveLocalDb(db);
-  return sanitizeLocalUser(user);
+
+  // 3. If offline right now, keep pendingSync=true safely until Wi-Fi returns
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return updatedLocalUser;
+  }
+
+  const mode = await detectStorageMode(cachedMode === 'local');
+  if (mode === 'server') {
+    try {
+      const res = await apiFetch<{ ok: boolean; user: UserProfile }>('/api/progress', {
+        method: 'PUT',
+        body: JSON.stringify({ store }),
+      });
+      writeCachedSessionSnapshot({
+        token,
+        user: res.user,
+        store,
+        savedAt: Date.now(),
+        pendingSync: false,
+      });
+      return res.user;
+    } catch {
+      // Keep pendingSync: true in offline snapshot so it auto-syncs once connection stabilizes
+      return updatedLocalUser;
+    }
+  }
+
+  return updatedLocalUser;
 }
 
 export async function changeOwnPassword(

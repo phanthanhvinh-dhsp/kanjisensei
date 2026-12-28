@@ -10,6 +10,7 @@ import {
   Trash2,
   Trophy,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { JLPT_LEVELS, JLPT_META } from '../data';
@@ -51,6 +52,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUser })
   const [data, setData] = useState<LeaderboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [offlineBlocked, setOfflineBlocked] = useState<boolean>(false);
 
   const [sortBy, setSortBy] = useState<SortMetric>('score');
   const [levelFilter, setLevelFilter] = useState<JlptLevel | 'ALL'>('ALL');
@@ -63,13 +65,24 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUser })
   const [publishing, setPublishing] = useState(false);
 
   const loadData = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setOfflineBlocked(true);
+      setLoading(false);
+      setError(null);
+      return;
+    }
     setLoading(true);
     setError(null);
+    setOfflineBlocked(false);
     try {
       const res = await fetchCommunityLeaderboard();
       setData(res);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể tải bảng xếp hạng.');
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        setOfflineBlocked(true);
+      } else {
+        setError(err instanceof Error ? err.message : 'Không thể tải bảng xếp hạng.');
+      }
     } finally {
       setLoading(false);
     }
@@ -77,6 +90,11 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUser })
 
   useEffect(() => {
     loadData();
+    const onOnline = () => {
+      loadData();
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
   }, [loadData]);
 
   const rankedEntries = useMemo(() => {
@@ -171,6 +189,28 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUser })
           </button>
         </div>
       </div>
+
+      {offlineBlocked && !data && (
+        <div className="card" style={{ textAlign: 'center', padding: '36px 20px', marginBottom: 16 }}>
+          <div style={{ display: 'inline-flex', width: 46, height: 46, borderRadius: 14, alignItems: 'center', justifyContent: 'center', background: 'var(--bg-subtle)', color: 'var(--accent)', marginBottom: 10 }}>
+            <WifiOff size={22} />
+          </div>
+          <div style={{ fontSize: 15.5, fontWeight: 800, marginBottom: 6 }}>
+            {lang === 'en'
+              ? 'Leaderboard needs an Internet connection'
+              : lang === 'ja'
+              ? 'ランキングはオンライン時に表示されます'
+              : 'Bảng xếp hạng cộng đồng cần kết nối Wi-Fi / 4G'}
+          </div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', maxWidth: 440, margin: '0 auto' }}>
+            {lang === 'en'
+              ? 'This tab will refresh automatically once you reconnect. Meanwhile, all 2,185 Kanji lookup, stroke diagrams, handwriting, and SRS study work 100% offline!'
+              : lang === 'ja'
+              ? '再接続すると自動で更新されます。オフライン中でも2,185字の辞書・筆順・手書き検索・SRS学習はすべて利用できます。'
+              : 'Mục này sẽ tự tải lại ngay khi có mạng. Trong lúc offline, toàn bộ Từ điển 2.185 chữ, Bộ thủ, Vẽ tay tìm chữ và Ôn SRS vẫn hoạt động 100%!'}
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="auth-alert error" style={{ marginBottom: 14 }}>
@@ -267,7 +307,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUser })
         <div className="card" style={{ textAlign: 'center', padding: 40, color: 'var(--text-muted)' }}>
           {t('loadingApp')}
         </div>
-      ) : (
+      ) : offlineBlocked && !data ? null : (
         <>
           {/* Current User Rank Banner */}
           {myEntry && (

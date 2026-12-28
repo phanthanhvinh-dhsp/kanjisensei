@@ -3,16 +3,19 @@ import {
   BarChart3,
   BookOpen,
   CalendarDays,
+  CheckCircle2,
   GraduationCap,
   Layers,
   LogOut,
   LucideIcon,
   Moon,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Sun,
   Trophy,
   User,
+  WifiOff,
 } from 'lucide-react';
 import { AdminPanelView } from './components/AdminPanelView';
 import { AnalyticsView } from './components/AnalyticsView';
@@ -31,9 +34,12 @@ import { analyzeLearnerProfile } from './engine/analytics';
 import {
   detectStorageMode,
   fetchAdminOverview,
+  getCachedSessionSnapshot,
+  hasPendingOfflineSync,
   logoutAccount,
   restoreSession,
   saveUserProgress,
+  syncSessionWithServer,
 } from './engine/authClient';
 import { isAgentNoteStale, runProgressNoteAgent } from './engine/progressAgent';
 import { createInitialProgress, SkillKind } from './engine/srs';
@@ -131,16 +137,30 @@ function getInitials(name: string): string {
 
 export default function App() {
   const { lang, setLang, t, locale } = useI18n();
-  const [authReady, setAuthReady] = useState(false);
-  const [storageMode, setStorageMode] = useState<AuthStorageMode>('local');
-  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  const [adminUserCount, setAdminUserCount] = useState<number | undefined>(undefined);
+  const initialSnapRef = useRef(getCachedSessionSnapshot());
+  const initialSnap = initialSnapRef.current;
 
-  const [store, setStore] = useState<LearnerStore>(() => createEmptyStore());
+  const [authReady, setAuthReady] = useState<boolean>(() => Boolean(initialSnap));
+  const [storageMode, setStorageMode] = useState<AuthStorageMode>(() =>
+    typeof navigator !== 'undefined' && navigator.onLine === false ? 'local' : 'server'
+  );
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(() => initialSnap?.user ?? null);
+  const [adminUserCount, setAdminUserCount] = useState<number | undefined>(undefined);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false
+  );
+  const [pendingOfflineSync, setPendingOfflineSync] = useState<boolean>(() =>
+    Boolean(initialSnap?.pendingSync)
+  );
+  const [syncBanner, setSyncBanner] = useState<'idle' | 'syncing' | 'synced'>('idle');
+
+  const [store, setStore] = useState<LearnerStore>(() => initialSnap?.store ?? createEmptyStore());
   const storeRef = useRef<LearnerStore>(store);
   storeRef.current = store;
-  const userIdRef = useRef<string | null>(null);
+  const userIdRef = useRef<string | null>(initialSnap?.user.id ?? null);
   const skipNextSaveRef = useRef<boolean>(true);
+  const localEditedSinceBootRef = useRef<boolean>(false);
+  const syncToastTimerRef = useRef<number | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>(() =>
     typeof window !== 'undefined' ? parseRouteFromHash(window.location.hash).tab : 'dashboard'
@@ -290,8 +310,103 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  // Instant boot + silent background revalidation & auto-sync
   useEffect(() => {
     let active = true;
+    const snap = initialSnapRef.current;
+
+    const initHistoryForUser = (user: UserProfile) => {
+      const initialParsed = parseRouteFromHash(window.location.hash);
+      const safeInitialTab: NavTab =
+        initialParsed.tab === 'admin' && user.role !== 'admin' ? 'dashboard' : initialParsed.tab;
+      setActiveTab(safeInitialTab);
+      const initKanji = initialParsed.kanjiId ? KANJI_BY_ID[initialParsed.kanjiId] || null : null;
+      setSelectedKanji(initKanji);
+      setExplorerLevel(user.targetJlpt || 'N5');
+      try {
+        const initState: AppHistoryState = {
+          ksApp: true,
+          tab: safeInitialTab,
+          kanjiId: initKanji?.id || null,
+          explorerLevel: user.targetJlpt || 'N5',
+          explorerRadical: '',
+          explorerQuery: '',
+        };
+        window.history.replaceState(initState, '', buildRouteHash(safeInitialTab, initKanji?.id || null));
+      } catch {
+        // ignore
+      }
+    };
+
+    if (snap) {
+      if (snap.store.settings?.language) {
+        setLang(snap.store.settings.language);
+      }
+      initHistoryForUser(snap.user);
+
+      // Revalidate & sync silently in the background without blocking app launch
+      (async () => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          setStorageMode('local');
+          return;
+        }
+        if (snap.pendingSync) setSyncBanner('syncing');
+        const res = await syncSessionWithServer();
+        if (!active) return;
+
+        if (res.status === 'unauthorized') {
+          skipNextSaveRef.current = true;
+          userIdRef.current = null;
+          navStateRef.current.userRole = null;
+          setCurrentUser(null);
+          setStore(createEmptyStore());
+          setSyncBanner('idle');
+          return;
+        }
+
+        if (res.status === 'synced_pushed') {
+          setStorageMode('server');
+          setCurrentUser(res.user);
+          setPendingOfflineSync(false);
+          setSyncBanner('synced');
+          if (syncToastTimerRef.current) window.clearTimeout(syncToastTimerRef.current);
+          syncToastTimerRef.current = window.setTimeout(() => setSyncBanner('idle'), 3200);
+          if (res.user.role === 'admin') {
+            fetchAdminOverview()
+              .then((ov) => active && setAdminUserCount(ov.totalUsers))
+              .catch(() => undefined);
+          }
+          return;
+        }
+
+        if (res.status === 'synced_pulled') {
+          setStorageMode('server');
+          setCurrentUser(res.user);
+          setPendingOfflineSync(false);
+          setSyncBanner('idle');
+          if (!localEditedSinceBootRef.current) {
+            skipNextSaveRef.current = true;
+            setStore(res.store);
+            if (res.store.settings?.language) setLang(res.store.settings.language);
+          }
+          if (res.user.role === 'admin') {
+            fetchAdminOverview()
+              .then((ov) => active && setAdminUserCount(ov.totalUsers))
+              .catch(() => undefined);
+          }
+          return;
+        }
+
+        setStorageMode('local');
+        setSyncBanner('idle');
+      })();
+
+      return () => {
+        active = false;
+      };
+    }
+
+    // No cached snapshot: perform standard session restore
     (async () => {
       const mode = await detectStorageMode();
       if (!active) return;
@@ -312,32 +427,55 @@ export default function App() {
             .then((ov) => active && setAdminUserCount(ov.totalUsers))
             .catch(() => undefined);
         }
-        const initialParsed = parseRouteFromHash(window.location.hash);
-        const safeInitialTab: NavTab =
-          initialParsed.tab === 'admin' && session.user.role !== 'admin'
-            ? 'dashboard'
-            : initialParsed.tab;
-        setActiveTab(safeInitialTab);
-        const initKanji = initialParsed.kanjiId ? KANJI_BY_ID[initialParsed.kanjiId] || null : null;
-        setSelectedKanji(initKanji);
-        try {
-          const initState: AppHistoryState = {
-            ksApp: true,
-            tab: safeInitialTab,
-            kanjiId: initKanji?.id || null,
-            explorerLevel: session.user.targetJlpt || 'N5',
-            explorerRadical: '',
-            explorerQuery: '',
-          };
-          window.history.replaceState(initState, '', buildRouteHash(safeInitialTab, initKanji?.id || null));
-        } catch {
-          // ignore
-        }
+        initHistoryForUser(session.user);
       }
       setAuthReady(true);
     })();
     return () => {
       active = false;
+    };
+  }, []);
+
+  // Listen to browser online / offline events and auto-sync offline progress when Wi-Fi returns
+  useEffect(() => {
+    const onOffline = () => {
+      setIsOnline(false);
+      setStorageMode('local');
+    };
+    const onOnline = async () => {
+      setIsOnline(true);
+      if (!userIdRef.current) return;
+      const hadPending = hasPendingOfflineSync();
+      if (hadPending) setSyncBanner('syncing');
+      const res = await syncSessionWithServer();
+      if (res.status === 'synced_pushed') {
+        setStorageMode('server');
+        setCurrentUser(res.user);
+        setPendingOfflineSync(false);
+        setSyncBanner('synced');
+        if (syncToastTimerRef.current) window.clearTimeout(syncToastTimerRef.current);
+        syncToastTimerRef.current = window.setTimeout(() => setSyncBanner('idle'), 3200);
+      } else if (res.status === 'synced_pulled') {
+        setStorageMode('server');
+        setCurrentUser(res.user);
+        setPendingOfflineSync(false);
+        setSyncBanner('idle');
+      } else if (res.status === 'unauthorized') {
+        skipNextSaveRef.current = true;
+        userIdRef.current = null;
+        navStateRef.current.userRole = null;
+        setCurrentUser(null);
+        setStore(createEmptyStore());
+        setSyncBanner('idle');
+      } else {
+        setSyncBanner('idle');
+      }
+    };
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('online', onOnline);
     };
   }, []);
 
@@ -348,14 +486,19 @@ export default function App() {
       skipNextSaveRef.current = false;
       return;
     }
+    localEditedSinceBootRef.current = true;
     const timer = window.setTimeout(() => {
       saveUserProgress(storeRef.current)
         .then((updated) => {
+          setPendingOfflineSync(hasPendingOfflineSync());
           if (updated && updated.id === userIdRef.current) {
             setCurrentUser(updated);
           }
         })
-        .catch((err) => console.warn('Không thể đồng bộ tiến độ:', err));
+        .catch((err) => {
+          setPendingOfflineSync(hasPendingOfflineSync());
+          console.warn('Không thể đồng bộ tiến độ:', err);
+        });
     }, 320);
     return () => window.clearTimeout(timer);
   }, [store, currentUser?.id]);
@@ -414,6 +557,8 @@ export default function App() {
     setSelectedKanji(null);
     setLaunchRequest(null);
     setAdminUserCount(undefined);
+    setPendingOfflineSync(false);
+    setSyncBanner('idle');
     setActiveTab('dashboard');
     try {
       window.history.replaceState(null, '', '#/');
@@ -833,6 +978,61 @@ export default function App() {
           </div>
         </div>
       </header>
+
+      {/* Seamless Offline / Auto-Sync Status Strip */}
+      {(!isOnline || syncBanner !== 'idle') && (
+        <div
+          className={`offline-status-bar ${
+            !isOnline ? 'is-offline' : syncBanner === 'synced' ? 'is-synced' : 'is-syncing'
+          }`}
+          role="status"
+          data-testid="offline-status-bar"
+        >
+          <div className="offline-status-inner">
+            {!isOnline ? (
+              <>
+                <WifiOff size={14} />
+                <span>
+                  {lang === 'en'
+                    ? 'Offline Mode · All 2,185 Kanji, handwriting & SRS work smoothly'
+                    : lang === 'ja'
+                    ? 'オフラインモード · 全2,185字検索・手書き・SRS学習が利用可能'
+                    : 'Chế độ Offline · Tra cứu 2.185 chữ, vẽ tay & ôn SRS hoạt động bình thường'}
+                  {pendingOfflineSync
+                    ? lang === 'en'
+                      ? ' · Waiting for Wi-Fi to sync'
+                      : lang === 'ja'
+                      ? ' · 接続後に自動同期'
+                      : ' · Đã lưu trên máy, chờ mạng để đồng bộ'
+                    : ''}
+                </span>
+              </>
+            ) : syncBanner === 'syncing' ? (
+              <>
+                <RefreshCw size={13} className="spin-icon" />
+                <span>
+                  {lang === 'en'
+                    ? 'Syncing offline study progress...'
+                    : lang === 'ja'
+                    ? 'オフライン学習データを同期中...'
+                    : 'Đang tự động đồng bộ tiến độ offline lên máy chủ...'}
+                </span>
+              </>
+            ) : (
+              <>
+                <CheckCircle2 size={14} />
+                <span>
+                  {lang === 'en'
+                    ? 'Offline progress synced to cloud ✓'
+                    : lang === 'ja'
+                    ? 'オフラインデータをクラウドに同期しました ✓'
+                    : 'Đã đồng bộ dữ liệu offline lên máy chủ thành công ✓'}
+                </span>
+              </>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Main Content */}
       <main className="main-area">

@@ -4142,3 +4142,60 @@ button {
     touch-action: manipulation;
   }
 }
+
+/* =========================================================
+   Seamless Offline-First & Auto-Sync Status Bar
+   ========================================================= */
+.offline-status-bar {
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 14px;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+.offline-status-bar.is-offline {
+  background: rgba(245, 158, 11, 0.12);
+  color: #92400e;
+  border-bottom-color: rgba(217, 119, 6, 0.24);
+}
+
+[data-theme='dark'] .offline-status-bar.is-offline {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+
+.offline-status-bar.is-syncing {
+  background: rgba(37, 99, 235, 0.1);
+  color: var(--accent);
+}
+
+.offline-status-bar.is-synced {
+  background: rgba(16, 185, 129, 0.12);
+  color: #065f46;
+  border-bottom-color: rgba(16, 185, 129, 0.26);
+}
+
+[data-theme='dark'] .offline-status-bar.is-synced {
+  color: #6ee7b7;
+}
+
+.offline-status-inner {
+  max-width: 1180px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  text-align: center;
+}
+
+.spin-icon {
+  animation: ksSpin 0.9s linear infinite;
+}
+
+@keyframes ksSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
