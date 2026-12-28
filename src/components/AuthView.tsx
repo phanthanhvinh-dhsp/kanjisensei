@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { AlertCircle, Eye, EyeOff, LogIn, UserPlus } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { AlertCircle, Eye, EyeOff, LogIn, ShieldCheck, UserPlus } from 'lucide-react';
 import { JLPT_LEVELS } from '../data';
 import { loginAccount, registerAccount } from '../engine/authClient';
 import { useI18n } from '../i18n';
@@ -14,6 +14,45 @@ interface AuthViewProps {
 export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
   const { lang, t } = useI18n();
   const [mode, setMode] = useState<'login' | 'register'>('login');
+  const [adminPortal, setAdminPortal] = useState<boolean>(() =>
+    typeof window !== 'undefined' && /^#\/admin(?:[/?]|$)/.test(window.location.hash)
+  );
+  const sealTapRef = useRef<{ count: number; lastTs: number }>({ count: 0, lastTs: 0 });
+
+  useEffect(() => {
+    const onHashOrPop = () => {
+      const isHiddenAdmin = /^#\/admin(?:[/?]|$)/.test(window.location.hash);
+      setAdminPortal(isHiddenAdmin);
+      if (isHiddenAdmin) setMode('login');
+    };
+    window.addEventListener('hashchange', onHashOrPop);
+    window.addEventListener('popstate', onHashOrPop);
+    return () => {
+      window.removeEventListener('hashchange', onHashOrPop);
+      window.removeEventListener('popstate', onHashOrPop);
+    };
+  }, []);
+
+  const handleSealClick = () => {
+    const now = Date.now();
+    if (now - sealTapRef.current.lastTs > 2500) {
+      sealTapRef.current = { count: 1, lastTs: now };
+    } else {
+      sealTapRef.current = { count: sealTapRef.current.count + 1, lastTs: now };
+    }
+    if (sealTapRef.current.count >= 5) {
+      sealTapRef.current = { count: 0, lastTs: 0 };
+      const next = !adminPortal;
+      setAdminPortal(next);
+      setMode('login');
+      setError(null);
+      try {
+        window.history.replaceState(null, '', next ? '#/admin' : '#/');
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   // Login form state
   const [identifier, setIdentifier] = useState('');
@@ -153,34 +192,66 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
       <div className="auth-shell">
         <section className="auth-form-panel">
           <div className="auth-brand-header">
-            <div className="brand-seal" style={{ width: 38, height: 38, fontSize: 20 }}>
+            <div
+              className="brand-seal"
+              style={{ width: 38, height: 38, fontSize: 20, cursor: 'default', userSelect: 'none' }}
+              onClick={handleSealClick}
+            >
               漢
             </div>
             <span className="auth-brand-name">KanjiSensei</span>
           </div>
 
-          <div className="auth-tabs" role="tablist">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'login'}
-              className={`auth-tab-btn ${mode === 'login' ? 'active' : ''}`}
-              onClick={() => switchMode('login')}
+          {adminPortal ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 7,
+                padding: '8px 12px',
+                borderRadius: 10,
+                background: 'var(--bg-subtle)',
+                border: '1px solid var(--border)',
+                color: 'var(--accent)',
+                fontSize: 13,
+                fontWeight: 700,
+              }}
+              data-testid="hidden-admin-portal-banner"
             >
-              <LogIn size={16} />
-              <span>{t('tabLogin')}</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mode === 'register'}
-              className={`auth-tab-btn ${mode === 'register' ? 'active' : ''}`}
-              onClick={() => switchMode('register')}
-            >
-              <UserPlus size={16} />
-              <span>{t('tabRegister')}</span>
-            </button>
-          </div>
+              <ShieldCheck size={15} />
+              <span>
+                {lang === 'en'
+                  ? 'System Administrator'
+                  : lang === 'ja'
+                  ? 'システム管理者ログイン'
+                  : 'Quản trị hệ thống'}
+              </span>
+            </div>
+          ) : (
+            <div className="auth-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'login'}
+                className={`auth-tab-btn ${mode === 'login' ? 'active' : ''}`}
+                onClick={() => switchMode('login')}
+              >
+                <LogIn size={16} />
+                <span>{t('tabLogin')}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'register'}
+                className={`auth-tab-btn ${mode === 'register' ? 'active' : ''}`}
+                onClick={() => switchMode('register')}
+              >
+                <UserPlus size={16} />
+                <span>{t('tabRegister')}</span>
+              </button>
+            </div>
+          )}
 
           {error && (
             <div className="auth-alert error" role="alert">
@@ -237,21 +308,52 @@ export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
               </button>
 
               <div style={{ textAlign: 'center', fontSize: 13, color: 'var(--text-secondary)' }}>
-                {t('noAccountTitle')}{' '}
-                <button
-                  type="button"
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--accent)',
-                    fontWeight: 700,
-                    padding: 0,
-                    textDecoration: 'underline',
-                  }}
-                  onClick={() => switchMode('register')}
-                >
-                  {t('tabRegister')}
-                </button>
+                {adminPortal ? (
+                  <button
+                    type="button"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: 'var(--accent)',
+                      fontWeight: 700,
+                      padding: 0,
+                      textDecoration: 'underline',
+                    }}
+                    onClick={() => {
+                      setAdminPortal(false);
+                      setError(null);
+                      try {
+                        window.history.replaceState(null, '', '#/');
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    {lang === 'en'
+                      ? 'Back to learner sign in'
+                      : lang === 'ja'
+                      ? '学習者ログインに戻る'
+                      : 'Quay lại đăng nhập học viên'}
+                  </button>
+                ) : (
+                  <>
+                    {t('noAccountTitle')}{' '}
+                    <button
+                      type="button"
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: 'var(--accent)',
+                        fontWeight: 700,
+                        padding: 0,
+                        textDecoration: 'underline',
+                      }}
+                      onClick={() => switchMode('register')}
+                    >
+                      {t('tabRegister')}
+                    </button>
+                  </>
+                )}
               </div>
             </form>
           ) : (

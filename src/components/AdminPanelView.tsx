@@ -79,9 +79,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Filters
+  // Filters (hide system admin accounts by default into a separate hidden toggle)
   const [query, setQuery] = useState('');
-  const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
+  const [showHiddenAdmins, setShowHiddenAdmins] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'locked'>('all');
 
   // Modals
@@ -133,7 +133,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     if (!overview) return [];
     const q = query.trim().toLowerCase();
     return overview.users.filter((u) => {
-      if (roleFilter !== 'all' && u.role !== roleFilter) return false;
+      if (showHiddenAdmins ? u.role !== 'admin' : u.role === 'admin') return false;
       if (statusFilter !== 'all' && u.status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -143,7 +143,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         u.targetJlpt.toLowerCase().includes(q)
       );
     });
-  }, [overview, query, roleFilter, statusFilter]);
+  }, [overview, query, showHiddenAdmins, statusFilter]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -475,18 +475,6 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                 <div style={{ display: 'flex', gap: 5 }}>
-                  {(['all', 'learner', 'admin'] as const).map((r) => (
-                    <button
-                      key={r}
-                      type="button"
-                      className={`tab-chip ${roleFilter === r ? 'active' : ''}`}
-                      onClick={() => setRoleFilter(r)}
-                    >
-                      {r === 'all' ? t('adminRoleAll') : r === 'learner' ? t('adminRoleLearner') : t('adminRoleAdmin')}
-                    </button>
-                  ))}
-                </div>
-                <div style={{ display: 'flex', gap: 5 }}>
                   {(['all', 'active', 'locked'] as const).map((st) => (
                     <button
                       key={st}
@@ -498,11 +486,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     </button>
                   ))}
                 </div>
+                <button
+                  type="button"
+                  className={`tab-chip ${showHiddenAdmins ? 'active' : ''}`}
+                  onClick={() => setShowHiddenAdmins((v) => !v)}
+                  title={showHiddenAdmins ? 'Quay lại danh sách học viên' : 'Mở mục ẩn chứa tài khoản quản trị hệ thống'}
+                  data-testid="toggle-hidden-admins"
+                >
+                  <ShieldCheck size={13} />
+                  {showHiddenAdmins
+                    ? `${t('adminRoleAdmin')} (${overview.adminsCount})`
+                    : `Mục ẩn (${overview.adminsCount})`}
+                </button>
               </div>
             </div>
 
             <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 10 }}>
-              <strong>{filteredUsers.length}</strong> / <strong>{overview.totalUsers}</strong>
+              <strong>{filteredUsers.length}</strong> /{' '}
+              <strong>{showHiddenAdmins ? overview.adminsCount : overview.learnersCount}</strong>{' '}
+              {showHiddenAdmins ? t('adminRoleAdmin') : t('adminRoleLearner')}
             </div>
 
             <div className="admin-table-wrap">

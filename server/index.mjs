@@ -794,7 +794,7 @@ export async function handleApiRequest(req, res, next) {
       const auth = await authenticate(req);
       if (!auth) return sendJson(res, 401, { error: 'Chưa đăng nhập.' });
       const entries = db.users
-        .filter((u) => u.status === 'active')
+        .filter((u) => u.status === 'active' && u.role !== 'admin')
         .map((u) => buildLeaderboardEntry(u, db.stores[u.id]))
         .sort(
           (a, b) =>

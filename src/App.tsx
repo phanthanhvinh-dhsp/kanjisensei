@@ -67,6 +67,61 @@ type NavTab =
   | 'methods'
   | 'admin';
 
+const HASH_TO_TAB: Record<string, NavTab> = {
+  '': 'dashboard',
+  '/': 'dashboard',
+  '/dashboard': 'dashboard',
+  '/explorer': 'explorer',
+  '/radicals': 'families',
+  '/families': 'families',
+  '/study': 'study',
+  '/attendance': 'attendance',
+  '/leaderboard': 'leaderboard',
+  '/analytics': 'analytics',
+  '/settings': 'methods',
+  '/methods': 'methods',
+  '/admin': 'admin',
+};
+
+const TAB_TO_HASH: Record<NavTab, string> = {
+  dashboard: '#/',
+  explorer: '#/explorer',
+  families: '#/radicals',
+  study: '#/study',
+  attendance: '#/attendance',
+  leaderboard: '#/leaderboard',
+  analytics: '#/analytics',
+  methods: '#/settings',
+  admin: '#/admin',
+};
+
+interface AppHistoryState {
+  ksApp: true;
+  tab: NavTab;
+  kanjiId: string | null;
+  explorerLevel?: JlptLevel | 'ALL';
+  explorerRadical?: string;
+  explorerQuery?: string;
+}
+
+function parseRouteFromHash(rawHash: string): { tab: NavTab; kanjiId: string | null } {
+  const cleaned = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+  const [pathPart, queryPart] = cleaned.split('?');
+  const normalizedPath = (pathPart || '/').replace(/\/+$/, '') || '/';
+  const tab = HASH_TO_TAB[normalizedPath] || 'dashboard';
+  let kanjiId: string | null = null;
+  if (queryPart) {
+    const params = new URLSearchParams(queryPart);
+    kanjiId = params.get('k');
+  }
+  return { tab, kanjiId };
+}
+
+function buildRouteHash(tab: NavTab, kanjiId: string | null): string {
+  const base = TAB_TO_HASH[tab] || '#/';
+  return kanjiId ? `${base}?k=${encodeURIComponent(kanjiId)}` : base;
+}
+
 function getInitials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean);
   if (parts.length === 0) return 'U';
@@ -87,14 +142,153 @@ export default function App() {
   const userIdRef = useRef<string | null>(null);
   const skipNextSaveRef = useRef<boolean>(true);
 
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<NavTab>(() =>
+    typeof window !== 'undefined' ? parseRouteFromHash(window.location.hash).tab : 'dashboard'
+  );
   const [explorerLevel, setExplorerLevel] = useState<JlptLevel | 'ALL'>('N5');
   const [explorerRadical, setExplorerRadical] = useState<string>('');
   const [explorerQuery, setExplorerQuery] = useState<string>('');
-  const [selectedKanji, setSelectedKanji] = useState<KanjiItem | null>(null);
+  const [selectedKanji, setSelectedKanji] = useState<KanjiItem | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const { kanjiId } = parseRouteFromHash(window.location.hash);
+    return kanjiId ? KANJI_BY_ID[kanjiId] || null : null;
+  });
   const [showHandwriting, setShowHandwriting] = useState<boolean>(false);
   const [launchRequest, setLaunchRequest] = useState<LaunchStudyRequest | null>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const navStateRef = useRef({
+    activeTab,
+    selectedKanjiId: selectedKanji?.id || null,
+    explorerLevel,
+    explorerRadical,
+    explorerQuery,
+    userRole: currentUser?.role || null,
+  });
+  navStateRef.current = {
+    activeTab,
+    selectedKanjiId: selectedKanji?.id || null,
+    explorerLevel,
+    explorerRadical,
+    explorerQuery,
+    userRole: currentUser?.role || null,
+  };
+
+  const makeHistoryState = (overrides: Partial<AppHistoryState> = {}): AppHistoryState => ({
+    ksApp: true,
+    tab: overrides.tab ?? navStateRef.current.activeTab,
+    kanjiId: overrides.kanjiId !== undefined ? overrides.kanjiId : navStateRef.current.selectedKanjiId,
+    explorerLevel: overrides.explorerLevel ?? navStateRef.current.explorerLevel,
+    explorerRadical: overrides.explorerRadical ?? navStateRef.current.explorerRadical,
+    explorerQuery: overrides.explorerQuery ?? navStateRef.current.explorerQuery,
+  });
+
+  const navigateToTab = (
+    nextTab: NavTab,
+    opts?: {
+      replace?: boolean;
+      explorerLevel?: JlptLevel | 'ALL';
+      explorerRadical?: string;
+      explorerQuery?: string;
+    }
+  ) => {
+    const safeTab: NavTab =
+      nextTab === 'admin' && navStateRef.current.userRole !== 'admin' ? 'dashboard' : nextTab;
+    const nextLevel = opts?.explorerLevel ?? navStateRef.current.explorerLevel;
+    const nextRad = opts?.explorerRadical ?? navStateRef.current.explorerRadical;
+    const nextQuery = opts?.explorerQuery ?? navStateRef.current.explorerQuery;
+
+    const sameRoute =
+      !opts?.replace &&
+      navStateRef.current.activeTab === safeTab &&
+      navStateRef.current.selectedKanjiId === null &&
+      navStateRef.current.explorerLevel === nextLevel &&
+      navStateRef.current.explorerRadical === nextRad &&
+      navStateRef.current.explorerQuery === nextQuery;
+
+    if (opts?.explorerLevel !== undefined) setExplorerLevel(opts.explorerLevel);
+    if (opts?.explorerRadical !== undefined) setExplorerRadical(opts.explorerRadical);
+    if (opts?.explorerQuery !== undefined) setExplorerQuery(opts.explorerQuery);
+    setSelectedKanji(null);
+    setShowHandwriting(false);
+    setActiveTab(safeTab);
+
+    const state = makeHistoryState({
+      tab: safeTab,
+      kanjiId: null,
+      explorerLevel: nextLevel,
+      explorerRadical: nextRad,
+      explorerQuery: nextQuery,
+    });
+    const hash = buildRouteHash(safeTab, null);
+    try {
+      if (opts?.replace || sameRoute) {
+        window.history.replaceState(state, '', hash);
+      } else {
+        window.history.pushState(state, '', hash);
+      }
+    } catch {
+      // ignore history errors in restricted frames
+    }
+    if (!sameRoute) {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  };
+
+  const openKanjiDetail = (kanji: KanjiItem, replaceCurrent = false) => {
+    const alreadyOpen = navStateRef.current.selectedKanjiId !== null;
+    setSelectedKanji(kanji);
+    const state = makeHistoryState({ kanjiId: kanji.id });
+    const hash = buildRouteHash(state.tab, kanji.id);
+    try {
+      if (replaceCurrent || alreadyOpen) {
+        window.history.replaceState(state, '', hash);
+      } else {
+        window.history.pushState(state, '', hash);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const closeKanjiDetail = () => {
+    const curState = window.history.state as Partial<AppHistoryState> | null;
+    if (curState?.ksApp && curState.kanjiId) {
+      window.history.back();
+      return;
+    }
+    setSelectedKanji(null);
+    const state = makeHistoryState({ kanjiId: null });
+    try {
+      window.history.replaceState(state, '', buildRouteHash(state.tab, null));
+    } catch {
+      // ignore
+    }
+  };
+
+  // Sync browser Back / Forward (Chrome, Safari, Android/iOS swipe back)
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      if (!userIdRef.current) return;
+      const st = e.state as Partial<AppHistoryState> | null;
+      const parsed = parseRouteFromHash(window.location.hash);
+      const rawTab = st?.ksApp && st.tab ? st.tab : parsed.tab;
+      const safeTab: NavTab =
+        rawTab === 'admin' && navStateRef.current.userRole !== 'admin' ? 'dashboard' : rawTab;
+      const kanjiId = st?.ksApp ? st.kanjiId ?? null : parsed.kanjiId;
+
+      if (st?.ksApp) {
+        if (st.explorerLevel !== undefined) setExplorerLevel(st.explorerLevel);
+        if (st.explorerRadical !== undefined) setExplorerRadical(st.explorerRadical);
+        if (st.explorerQuery !== undefined) setExplorerQuery(st.explorerQuery);
+      }
+      setShowHandwriting(false);
+      setActiveTab(safeTab);
+      setSelectedKanji(kanjiId ? KANJI_BY_ID[kanjiId] || null : null);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -117,6 +311,27 @@ export default function App() {
           fetchAdminOverview()
             .then((ov) => active && setAdminUserCount(ov.totalUsers))
             .catch(() => undefined);
+        }
+        const initialParsed = parseRouteFromHash(window.location.hash);
+        const safeInitialTab: NavTab =
+          initialParsed.tab === 'admin' && session.user.role !== 'admin'
+            ? 'dashboard'
+            : initialParsed.tab;
+        setActiveTab(safeInitialTab);
+        const initKanji = initialParsed.kanjiId ? KANJI_BY_ID[initialParsed.kanjiId] || null : null;
+        setSelectedKanji(initKanji);
+        try {
+          const initState: AppHistoryState = {
+            ksApp: true,
+            tab: safeInitialTab,
+            kanjiId: initKanji?.id || null,
+            explorerLevel: session.user.targetJlpt || 'N5',
+            explorerRadical: '',
+            explorerQuery: '',
+          };
+          window.history.replaceState(initState, '', buildRouteHash(safeInitialTab, initKanji?.id || null));
+        } catch {
+          // ignore
         }
       }
       setAuthReady(true);
@@ -148,6 +363,7 @@ export default function App() {
   const handleAuthenticated = (session: AuthSession) => {
     skipNextSaveRef.current = true;
     userIdRef.current = session.user.id;
+    navStateRef.current.userRole = session.user.role;
     setStorageMode(session.storageMode);
     setCurrentUser(session.user);
     setStore(session.store);
@@ -155,8 +371,23 @@ export default function App() {
     setLaunchRequest(null);
     setExplorerRadical('');
     setExplorerQuery('');
-    setExplorerLevel(session.user.targetJlpt || 'N5');
-    setActiveTab(session.user.role === 'admin' ? 'admin' : 'dashboard');
+    const initLevel = session.user.targetJlpt || 'N5';
+    setExplorerLevel(initLevel);
+    const startTab: NavTab = session.user.role === 'admin' ? 'admin' : 'dashboard';
+    setActiveTab(startTab);
+    try {
+      const initState: AppHistoryState = {
+        ksApp: true,
+        tab: startTab,
+        kanjiId: null,
+        explorerLevel: initLevel,
+        explorerRadical: '',
+        explorerQuery: '',
+      };
+      window.history.replaceState(initState, '', buildRouteHash(startTab, null));
+    } catch {
+      // ignore
+    }
     if (session.user.role === 'admin') {
       fetchAdminOverview()
         .then((ov) => setAdminUserCount(ov.totalUsers))
@@ -177,12 +408,18 @@ export default function App() {
     await logoutAccount();
     skipNextSaveRef.current = true;
     userIdRef.current = null;
+    navStateRef.current.userRole = null;
     setCurrentUser(null);
     setStore(createEmptyStore());
     setSelectedKanji(null);
     setLaunchRequest(null);
     setAdminUserCount(undefined);
     setActiveTab('dashboard');
+    try {
+      window.history.replaceState(null, '', '#/');
+    } catch {
+      // ignore
+    }
   };
 
   const analytics = useMemo(() => analyzeLearnerProfile(store, lang), [store, lang]);
@@ -240,7 +477,7 @@ export default function App() {
       kanjiIds: opts?.kanjiIds,
       nonce: Date.now() + Math.random(),
     });
-    setActiveTab('study');
+    navigateToTab('study');
   };
 
   const handleRecordReview = (params: {
@@ -339,7 +576,7 @@ export default function App() {
           return;
         }
         if (selectedKanji) {
-          setSelectedKanji(null);
+          closeKanjiDetail();
           return;
         }
       }
@@ -348,7 +585,7 @@ export default function App() {
       if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         if (activeTab !== 'dashboard' && activeTab !== 'explorer') {
-          setActiveTab('explorer');
+          navigateToTab('explorer');
           window.setTimeout(() => searchInputRef.current?.focus(), 40);
         } else {
           searchInputRef.current?.focus();
@@ -475,18 +712,6 @@ export default function App() {
       shortLabel: t('navAnalytics'),
       icon: BarChart3,
     },
-    ...(currentUser.role === 'admin'
-      ? [
-          {
-            id: 'admin' as NavTab,
-            label: t('navAdmin'),
-            shortLabel: t('navAdmin'),
-            icon: ShieldCheck,
-            badge: adminUserCount,
-            badgeAlert: true,
-          },
-        ]
-      : []),
   ];
 
   return (
@@ -497,7 +722,7 @@ export default function App() {
           <button
             type="button"
             className="topbar-brand"
-            onClick={() => setActiveTab('dashboard')}
+            onClick={() => navigateToTab('dashboard')}
           >
             <div className="brand-seal">漢</div>
             <div>
@@ -517,7 +742,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   className={`topnav-btn ${isActive ? 'active' : ''}`}
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => navigateToTab(item.id)}
                 >
                   <Icon size={15} />
                   <span>{item.label}</span>
@@ -540,7 +765,7 @@ export default function App() {
             <button
               type="button"
               className="topbar-user-pill"
-              onClick={() => setActiveTab('dashboard')}
+              onClick={() => navigateToTab('dashboard')}
               title={`${store.settings.learnerName} (@${currentUser.username})`}
             >
               {store.settings.avatarDataUrl ? (
@@ -555,26 +780,29 @@ export default function App() {
               <span className="topbar-user-name" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 @{currentUser.username}
               </span>
-              {currentUser.role === 'admin' && (
-                <span
-                  style={{
-                    fontSize: 9.5,
-                    fontWeight: 800,
-                    padding: '1px 5px',
-                    borderRadius: 999,
-                    background: '#f59e0b',
-                    color: '#0f1f3d',
-                  }}
-                >
-                  ADMIN
-                </span>
-              )}
             </button>
+
+            {currentUser.role === 'admin' && (
+              <button
+                type="button"
+                className={`topbar-icon-btn ${activeTab === 'admin' ? 'active' : ''}`}
+                onClick={() => navigateToTab('admin')}
+                title={
+                  adminUserCount !== undefined
+                    ? `${t('navAdmin')} (${adminUserCount})`
+                    : t('navAdmin')
+                }
+                aria-label={t('navAdmin')}
+                data-testid="topbar-admin-btn"
+              >
+                <ShieldCheck size={16} />
+              </button>
+            )}
 
             <button
               type="button"
               className={`topbar-icon-btn ${activeTab === 'methods' ? 'active' : ''}`}
-              onClick={() => setActiveTab('methods')}
+              onClick={() => navigateToTab('methods')}
               title={t('navSettings')}
               aria-label={t('navSettings')}
             >
@@ -617,21 +845,23 @@ export default function App() {
             onUpdateSettings={handleUpdateSettings}
             onStartStudy={handleStartStudy}
             onOpenLevelExplorer={(lvl) => {
-              setExplorerRadical('');
-              setExplorerQuery('');
-              setExplorerLevel(lvl);
-              setActiveTab('explorer');
+              navigateToTab('explorer', {
+                explorerRadical: '',
+                explorerQuery: '',
+                explorerLevel: lvl,
+              });
             }}
             onQuickSearchToExplorer={(q) => {
-              setExplorerRadical('');
-              setExplorerLevel('ALL');
-              setExplorerQuery(q);
-              setActiveTab('explorer');
+              navigateToTab('explorer', {
+                explorerRadical: '',
+                explorerLevel: 'ALL',
+                explorerQuery: q,
+              });
             }}
             onOpenHandwriting={() => setShowHandwriting(true)}
-            onSelectKanji={(k) => setSelectedKanji(k)}
-            onOpenAttendance={() => setActiveTab('attendance')}
-            onOpenAnalytics={() => setActiveTab('analytics')}
+            onSelectKanji={(k) => openKanjiDetail(k)}
+            onOpenAttendance={() => navigateToTab('attendance')}
+            onOpenAnalytics={() => navigateToTab('analytics')}
             onRefreshAgentNote={handleRefreshAgentNote}
             onLoadDemo={handleLoadDemo}
           />
@@ -645,7 +875,7 @@ export default function App() {
             initialQuery={explorerQuery}
             searchInputRef={searchInputRef}
             onClearRadical={() => setExplorerRadical('')}
-            onSelectKanji={(k) => setSelectedKanji(k)}
+            onSelectKanji={(k) => openKanjiDetail(k)}
             onStartStudy={handleStartStudy}
             onOpenHandwriting={() => setShowHandwriting(true)}
             onCreateDeck={handleCreateDeck}
@@ -656,12 +886,13 @@ export default function App() {
         {activeTab === 'families' && (
           <RadicalsAndFamiliesView
             store={store}
-            onSelectKanji={(k) => setSelectedKanji(k)}
+            onSelectKanji={(k) => openKanjiDetail(k)}
             onFilterByRadical={(sym) => {
-              setExplorerRadical(sym);
-              setExplorerQuery('');
-              setExplorerLevel('ALL');
-              setActiveTab('explorer');
+              navigateToTab('explorer', {
+                explorerRadical: sym,
+                explorerQuery: '',
+                explorerLevel: 'ALL',
+              });
             }}
             onStartStudy={handleStartStudy}
           />
@@ -675,8 +906,8 @@ export default function App() {
             onClearLaunch={() => setLaunchRequest(null)}
             onRecordReview={handleRecordReview}
             onCompleteSession={handleCompleteSession}
-            onOpenKanjiDetail={(k) => setSelectedKanji(k)}
-            onGoToAnalytics={() => setActiveTab('analytics')}
+            onOpenKanjiDetail={(k) => openKanjiDetail(k)}
+            onGoToAnalytics={() => navigateToTab('analytics')}
           />
         )}
 
@@ -694,7 +925,7 @@ export default function App() {
           <AnalyticsView
             store={store}
             analytics={analytics}
-            onSelectKanji={(k) => setSelectedKanji(k)}
+            onSelectKanji={(k) => openKanjiDetail(k)}
             onStartStudy={handleStartStudy}
             onLoadDemo={handleLoadDemo}
           />
@@ -729,7 +960,7 @@ export default function App() {
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => navigateToTab(item.id)}
               style={{
                 background: 'none',
                 border: 'none',
@@ -756,10 +987,10 @@ export default function App() {
           kanji={selectedKanji}
           progress={store.progress[selectedKanji.id]}
           customDecks={store.customDecks || []}
-          onClose={() => setSelectedKanji(null)}
+          onClose={closeKanjiDetail}
           onSelectOtherKanji={(id) => {
             const found = KANJI_BY_ID[id];
-            if (found) setSelectedKanji(found);
+            if (found) openKanjiDetail(found, true);
           }}
           onToggleBookmark={handleToggleBookmark}
           onToggleInDeck={handleToggleKanjiInDeck}
@@ -773,7 +1004,7 @@ export default function App() {
       {showHandwriting && (
         <HandwritingPadModal
           onClose={() => setShowHandwriting(false)}
-          onSelectKanji={(k) => setSelectedKanji(k)}
+          onSelectKanji={(k) => openKanjiDetail(k)}
         />
       )}
     </div>

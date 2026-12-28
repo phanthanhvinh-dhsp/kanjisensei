@@ -732,7 +732,7 @@ export async function fetchCommunityLeaderboard(): Promise<LeaderboardResponse> 
 
   const db = await loadLocalDb();
   const entries: LeaderboardEntry[] = db.users
-    .filter((u) => u.status === 'active')
+    .filter((u) => u.status === 'active' && u.role !== 'admin')
     .map((u) => {
       const st = db.stores[u.id] || makeFreshUserStore(u.fullName, u.targetJlpt);
       const m = computeStoreMetrics(st);
