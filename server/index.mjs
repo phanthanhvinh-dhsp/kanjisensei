@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,6 +11,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 const DB_PATH = process.env.KANJI_DB_PATH
   ? path.resolve(process.env.KANJI_DB_PATH)
   : path.join(__dirname, 'database.json');
+const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
 const ADMIN_INITIAL_PASSWORD = process.env.ADMIN_INITIAL_PASSWORD || 'Admin@2026';
 const CATALOG_PATH = path.join(ROOT_DIR, 'src', 'data', 'kanjiCatalog.json');
 const PORT = Number(process.env.KANJI_API_PORT || 5174);
@@ -78,15 +80,71 @@ function createSeedAnnouncements(now = Date.now()) {
   ];
 }
 
-// ---- Persistent JSON DB with atomic writes ----
-function loadDb() {
+function createSeedAdmin(now = Date.now()) {
+  return {
+    id: 'usr_admin_root',
+    username: 'admin',
+    email: 'admin@kanjisensei.vn',
+    fullName: 'Quản trị viên hệ thống',
+    passwordHash: hashPassword(ADMIN_INITIAL_PASSWORD),
+    role: 'admin',
+    status: 'active',
+    targetJlpt: 'N1',
+    createdAt: now,
+    lastLoginAt: null,
+    loginCount: 0,
+  };
+}
+
+// ========================================================
+// STORAGE BACKEND: PostgreSQL (DATABASE_URL) or Local JSON
+// ========================================================
+const isLocalPg =
+  DATABASE_URL.includes('localhost') ||
+  DATABASE_URL.includes('127.0.0.1') ||
+  DATABASE_URL.includes('sslmode=disable');
+
+const pgPool = DATABASE_URL
+  ? new pg.Pool({
+      connectionString: DATABASE_URL,
+      ssl: isLocalPg ? false : { rejectUnauthorized: false },
+      max: 5,
+      idleTimeoutMillis: 20000,
+      connectionTimeoutMillis: 15000,
+    })
+  : null;
+
+if (pgPool) {
+  pgPool.on('error', (err) => {
+    console.error('[KanjiSensei PG Pool Error]', err.message);
+  });
+}
+
+let db = {
+  version: 1,
+  users: [],
+  stores: {},
+  sessions: {},
+  announcements: [],
+};
+
+let dbInitPromise = null;
+
+function saveJsonDb(state) {
+  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+  const tmpPath = `${DB_PATH}.tmp.${process.pid}`;
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2), 'utf-8');
+  fs.renameSync(tmpPath, DB_PATH);
+}
+
+function loadJsonDb() {
   if (fs.existsSync(DB_PATH)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf-8'));
       if (parsed && Array.isArray(parsed.users) && parsed.stores && parsed.sessions) {
         if (!Array.isArray(parsed.announcements)) {
           parsed.announcements = createSeedAnnouncements();
-          saveDb(parsed);
+          saveJsonDb(parsed);
         }
         return parsed;
       }
@@ -96,61 +154,216 @@ function loadDb() {
     }
   }
   const now = Date.now();
-  const adminId = 'usr_admin_root';
-  const db = {
+  const admin = createSeedAdmin(now);
+  const fresh = {
     version: 1,
-    users: [
-      {
-        id: adminId,
-        username: 'admin',
-        email: 'admin@kanjisensei.vn',
-        fullName: 'Quản trị viên hệ thống',
-        passwordHash: hashPassword(ADMIN_INITIAL_PASSWORD),
-        role: 'admin',
-        status: 'active',
-        targetJlpt: 'N1',
-        createdAt: now,
-        lastLoginAt: null,
-        loginCount: 0,
-      },
-    ],
+    users: [admin],
     stores: {
-      [adminId]: createDefaultStore('Quản trị viên hệ thống', 'N1'),
+      [admin.id]: createDefaultStore(admin.fullName, admin.targetJlpt),
     },
     sessions: {},
     announcements: createSeedAnnouncements(now),
   };
-  saveDb(db);
-  return db;
+  saveJsonDb(fresh);
+  return fresh;
 }
 
-function saveDb(db) {
-  fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
-  const tmpPath = `${DB_PATH}.tmp.${process.pid}`;
-  fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf-8');
-  fs.renameSync(tmpPath, DB_PATH);
+async function initPostgresDb() {
+  await pgPool.query(`
+    CREATE TABLE IF NOT EXISTS ks_users (
+      id TEXT PRIMARY KEY,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS ks_stores (
+      user_id TEXT PRIMARY KEY,
+      data JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS ks_sessions (
+      token TEXT PRIMARY KEY,
+      data JSONB NOT NULL,
+      expires_at BIGINT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS ks_announcements (
+      id TEXT PRIMARY KEY,
+      data JSONB NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+  `);
+
+  const now = Date.now();
+  await pgPool.query('DELETE FROM ks_sessions WHERE expires_at < $1', [now]);
+
+  const [usersRes, storesRes, sessionsRes, annsRes] = await Promise.all([
+    pgPool.query('SELECT id, data FROM ks_users'),
+    pgPool.query('SELECT user_id, data FROM ks_stores'),
+    pgPool.query('SELECT token, data FROM ks_sessions WHERE expires_at >= $1', [now]),
+    pgPool.query('SELECT id, data FROM ks_announcements ORDER BY created_at DESC LIMIT 30'),
+  ]);
+
+  const loaded = {
+    version: 1,
+    users: usersRes.rows.map((r) => r.data),
+    stores: {},
+    sessions: {},
+    announcements: annsRes.rows.map((r) => r.data),
+  };
+  for (const row of storesRes.rows) {
+    loaded.stores[row.user_id] = row.data;
+  }
+  for (const row of sessionsRes.rows) {
+    loaded.sessions[row.token] = row.data;
+  }
+
+  // Ensure at least one admin account exists
+  if (!loaded.users.some((u) => u.role === 'admin')) {
+    const admin = createSeedAdmin(now);
+    const adminStore = createDefaultStore(admin.fullName, admin.targetJlpt);
+    loaded.users.unshift(admin);
+    loaded.stores[admin.id] = adminStore;
+    await pgPool.query(
+      'INSERT INTO ks_users (id, data, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()',
+      [admin.id, JSON.stringify(admin)]
+    );
+    await pgPool.query(
+      'INSERT INTO ks_stores (user_id, data, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()',
+      [admin.id, JSON.stringify(adminStore)]
+    );
+  }
+
+  // Seed welcome announcement on completely fresh DB
+  if (loaded.announcements.length === 0 && usersRes.rows.length === 0) {
+    const seeds = createSeedAnnouncements(now);
+    loaded.announcements = seeds;
+    for (const ann of seeds) {
+      await pgPool.query(
+        'INSERT INTO ks_announcements (id, data, created_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (id) DO NOTHING',
+        [ann.id, JSON.stringify(ann), ann.createdAt]
+      );
+    }
+  }
+
+  db = loaded;
+  console.log(`[KanjiSensei DB] PostgreSQL connected | Users: ${db.users.length}`);
 }
 
-let db = loadDb();
+export function getDbEngine() {
+  return pgPool ? 'postgres' : 'json';
+}
 
-// Ensure at least one admin exists on startup
-if (!db.users.some((u) => u.role === 'admin')) {
-  const adminId = 'usr_admin_root';
-  db.users.unshift({
-    id: adminId,
-    username: 'admin',
-    email: 'admin@kanjisensei.vn',
-    fullName: 'Quản trị viên hệ thống',
-    passwordHash: hashPassword(ADMIN_INITIAL_PASSWORD),
-    role: 'admin',
-    status: 'active',
-    targetJlpt: 'N1',
-    createdAt: Date.now(),
-    lastLoginAt: null,
-    loginCount: 0,
-  });
-  db.stores[adminId] = createDefaultStore('Quản trị viên hệ thống', 'N1');
-  saveDb(db);
+export async function ensureDbReady() {
+  if (!dbInitPromise) {
+    dbInitPromise = (async () => {
+      if (pgPool) {
+        await initPostgresDb();
+      } else {
+        db = loadJsonDb();
+        if (!db.users.some((u) => u.role === 'admin')) {
+          const admin = createSeedAdmin(Date.now());
+          db.users.unshift(admin);
+          db.stores[admin.id] = createDefaultStore(admin.fullName, admin.targetJlpt);
+          saveJsonDb(db);
+        }
+      }
+    })().catch((err) => {
+      dbInitPromise = null;
+      throw err;
+    });
+  }
+  await dbInitPromise;
+}
+
+// ---- Row-level durable persistence helpers ----
+async function persistUser(user) {
+  if (pgPool) {
+    await pgPool.query(
+      'INSERT INTO ks_users (id, data, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()',
+      [user.id, JSON.stringify(user)]
+    );
+  } else {
+    saveJsonDb(db);
+  }
+}
+
+async function persistStore(userId, store) {
+  if (pgPool) {
+    await pgPool.query(
+      'INSERT INTO ks_stores (user_id, data, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()',
+      [userId, JSON.stringify(store)]
+    );
+  } else {
+    saveJsonDb(db);
+  }
+}
+
+async function persistSession(token, sess) {
+  if (pgPool) {
+    await pgPool.query(
+      'INSERT INTO ks_sessions (token, data, expires_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (token) DO UPDATE SET data = EXCLUDED.data, expires_at = EXCLUDED.expires_at',
+      [token, JSON.stringify(sess), sess.expiresAt]
+    );
+  } else {
+    saveJsonDb(db);
+  }
+}
+
+async function removeSession(token) {
+  delete db.sessions[token];
+  if (pgPool) {
+    await pgPool.query('DELETE FROM ks_sessions WHERE token = $1', [token]);
+  } else {
+    saveJsonDb(db);
+  }
+}
+
+async function removeUserSessions(userId) {
+  for (const [tok, sess] of Object.entries(db.sessions)) {
+    if (sess && sess.userId === userId) delete db.sessions[tok];
+  }
+  if (pgPool) {
+    await pgPool.query("DELETE FROM ks_sessions WHERE data->>'userId' = $1", [userId]);
+  } else {
+    saveJsonDb(db);
+  }
+}
+
+async function persistAnnouncement(ann) {
+  if (pgPool) {
+    await pgPool.query(
+      'INSERT INTO ks_announcements (id, data, created_at) VALUES ($1, $2::jsonb, $3) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data',
+      [ann.id, JSON.stringify(ann), ann.createdAt]
+    );
+  } else {
+    saveJsonDb(db);
+  }
+}
+
+async function removeAnnouncement(annId) {
+  db.announcements = (db.announcements || []).filter((a) => a.id !== annId);
+  if (pgPool) {
+    await pgPool.query('DELETE FROM ks_announcements WHERE id = $1', [annId]);
+  } else {
+    saveJsonDb(db);
+  }
+}
+
+async function deleteUserCascade(userId) {
+  const idx = db.users.findIndex((u) => u.id === userId);
+  if (idx >= 0) db.users.splice(idx, 1);
+  delete db.stores[userId];
+  for (const [tok, sess] of Object.entries(db.sessions)) {
+    if (sess && sess.userId === userId) delete db.sessions[tok];
+  }
+  if (pgPool) {
+    await Promise.all([
+      pgPool.query('DELETE FROM ks_users WHERE id = $1', [userId]),
+      pgPool.query('DELETE FROM ks_stores WHERE user_id = $1', [userId]),
+      pgPool.query("DELETE FROM ks_sessions WHERE data->>'userId' = $1", [userId]),
+    ]);
+  } else {
+    saveJsonDb(db);
+  }
 }
 
 function sanitizeUser(u) {
@@ -295,30 +508,30 @@ function buildLeaderboardEntry(user, store) {
   };
 }
 
-function createSession(userId) {
-  // Prune expired sessions
+async function createSession(userId) {
   const now = Date.now();
   for (const [tok, sess] of Object.entries(db.sessions)) {
     if (!sess || sess.expiresAt < now) delete db.sessions[tok];
   }
   const token = crypto.randomBytes(32).toString('hex');
-  db.sessions[token] = {
+  const sessObj = {
     userId,
     createdAt: now,
     expiresAt: now + SESSION_TTL_MS,
   };
+  db.sessions[token] = sessObj;
+  await persistSession(token, sessObj);
   return token;
 }
 
-function authenticate(req) {
+async function authenticate(req) {
   const auth = req.headers.authorization || '';
   if (!auth.startsWith('Bearer ')) return null;
   const token = auth.slice(7).trim();
   const sess = db.sessions[token];
   if (!sess || sess.expiresAt < Date.now()) {
     if (sess) {
-      delete db.sessions[token];
-      saveDb(db);
+      await removeSession(token);
     }
     return null;
   }
@@ -407,6 +620,8 @@ export async function handleApiRequest(req, res, next) {
   const method = req.method || 'GET';
 
   try {
+    await ensureDbReady();
+
     // ---- Health ----
     if ((method === 'GET' || method === 'HEAD') && pathname === '/api/health') {
       if (method === 'HEAD') {
@@ -417,6 +632,7 @@ export async function handleApiRequest(req, res, next) {
       return sendJson(res, 200, {
         ok: true,
         mode: 'server',
+        dbEngine: getDbEngine(),
         totalUsers: db.users.length,
         timestamp: Date.now(),
       });
@@ -446,8 +662,8 @@ export async function handleApiRequest(req, res, next) {
       const initStore = createDefaultStore(check.cleanName, check.cleanLevel);
       db.users.push(newUser);
       db.stores[userId] = initStore;
-      const token = createSession(userId);
-      saveDb(db);
+      await Promise.all([persistUser(newUser), persistStore(userId, initStore)]);
+      const token = await createSession(userId);
 
       return sendJson(res, 201, {
         token,
@@ -479,11 +695,14 @@ export async function handleApiRequest(req, res, next) {
 
       user.lastLoginAt = Date.now();
       user.loginCount = (user.loginCount || 0) + 1;
+      let createdStore = false;
       if (!db.stores[user.id]) {
         db.stores[user.id] = createDefaultStore(user.fullName, user.targetJlpt);
+        createdStore = true;
       }
-      const token = createSession(user.id);
-      saveDb(db);
+      await persistUser(user);
+      if (createdStore) await persistStore(user.id, db.stores[user.id]);
+      const token = await createSession(user.id);
 
       return sendJson(res, 200, {
         token,
@@ -499,8 +718,7 @@ export async function handleApiRequest(req, res, next) {
       if (auth.startsWith('Bearer ')) {
         const token = auth.slice(7).trim();
         if (db.sessions[token]) {
-          delete db.sessions[token];
-          saveDb(db);
+          await removeSession(token);
         }
       }
       return sendJson(res, 200, { ok: true });
@@ -508,11 +726,11 @@ export async function handleApiRequest(req, res, next) {
 
     // ---- Session Restore ----
     if (method === 'GET' && pathname === '/api/auth/me') {
-      const auth = authenticate(req);
+      const auth = await authenticate(req);
       if (!auth) return sendJson(res, 401, { error: 'Phiên đăng nhập đã hết hạn.' });
       if (!db.stores[auth.user.id]) {
         db.stores[auth.user.id] = createDefaultStore(auth.user.fullName, auth.user.targetJlpt);
-        saveDb(db);
+        await persistStore(auth.user.id, db.stores[auth.user.id]);
       }
       return sendJson(res, 200, {
         user: sanitizeUser(auth.user),
@@ -523,7 +741,7 @@ export async function handleApiRequest(req, res, next) {
 
     // ---- Change Own Password ----
     if (method === 'PUT' && pathname === '/api/auth/password') {
-      const auth = authenticate(req);
+      const auth = await authenticate(req);
       if (!auth) return sendJson(res, 401, { error: 'Chưa đăng nhập.' });
       const body = await readJsonBody(req);
       const currentPassword = String(body.currentPassword || '');
@@ -535,42 +753,53 @@ export async function handleApiRequest(req, res, next) {
         return sendJson(res, 400, { error: 'Mật khẩu mới phải có ít nhất 6 ký tự.' });
       }
       auth.user.passwordHash = hashPassword(newPassword);
-      saveDb(db);
+      await persistUser(auth.user);
       return sendJson(res, 200, { ok: true });
     }
 
     // ---- Save Authenticated User's Learning Progress ----
     if (method === 'PUT' && pathname === '/api/progress') {
-      const auth = authenticate(req);
+      const auth = await authenticate(req);
       if (!auth) return sendJson(res, 401, { error: 'Chưa đăng nhập.' });
       const body = await readJsonBody(req);
       if (!body || !body.store || typeof body.store !== 'object') {
         return sendJson(res, 400, { error: 'Thiếu dữ liệu tiến độ học tập.' });
       }
       db.stores[auth.user.id] = body.store;
-      // Keep profile targetJlpt & fullName synced if edited in Settings
+      let userChanged = false;
       if (body.store.settings?.targetJlpt && VALID_LEVELS.has(body.store.settings.targetJlpt)) {
-        auth.user.targetJlpt = body.store.settings.targetJlpt;
+        if (auth.user.targetJlpt !== body.store.settings.targetJlpt) {
+          auth.user.targetJlpt = body.store.settings.targetJlpt;
+          userChanged = true;
+        }
       }
       if (
         body.store.settings?.learnerName &&
         typeof body.store.settings.learnerName === 'string' &&
         body.store.settings.learnerName.trim().length >= 2
       ) {
-        auth.user.fullName = body.store.settings.learnerName.trim().slice(0, 60);
+        const cleanName = body.store.settings.learnerName.trim().slice(0, 60);
+        if (auth.user.fullName !== cleanName) {
+          auth.user.fullName = cleanName;
+          userChanged = true;
+        }
       }
-      saveDb(db);
+      await persistStore(auth.user.id, body.store);
+      if (userChanged) await persistUser(auth.user);
       return sendJson(res, 200, { ok: true, user: sanitizeUser(auth.user) });
     }
 
     // ---- Community Shared Leaderboard & Announcements (all signed-in users) ----
     if (method === 'GET' && pathname === '/api/community/leaderboard') {
-      const auth = authenticate(req);
+      const auth = await authenticate(req);
       if (!auth) return sendJson(res, 401, { error: 'Chưa đăng nhập.' });
       const entries = db.users
         .filter((u) => u.status === 'active')
         .map((u) => buildLeaderboardEntry(u, db.stores[u.id]))
-        .sort((a, b) => b.score - a.score || b.masteredCount - a.masteredCount || b.currentStreak - a.currentStreak);
+        .sort(
+          (a, b) =>
+            b.score - a.score || b.masteredCount - a.masteredCount || b.currentStreak - a.currentStreak
+        );
       const announcements = [...(db.announcements || [])].sort(
         (a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.createdAt - a.createdAt
       );
@@ -586,7 +815,7 @@ export async function handleApiRequest(req, res, next) {
     // ADMIN-ONLY ENDPOINTS (require role === 'admin')
     // ========================================================
     if (pathname.startsWith('/api/admin/')) {
-      const auth = authenticate(req);
+      const auth = await authenticate(req);
       if (!auth) return sendJson(res, 401, { error: 'Chưa đăng nhập.' });
       if (auth.user.role !== 'admin') {
         return sendJson(res, 403, { error: 'Bạn không có quyền truy cập trang quản trị hệ thống.' });
@@ -639,13 +868,15 @@ export async function handleApiRequest(req, res, next) {
         });
       }
 
-      // POST /api/admin/announcements (publish notice visible to all users)
+      // POST /api/admin/announcements
       if (method === 'POST' && pathname === '/api/admin/announcements') {
         const body = await readJsonBody(req);
         const title = String(body.title || '').trim().slice(0, 120);
         const content = String(body.body || '').trim().slice(0, 600);
         if (title.length < 3 || content.length < 5) {
-          return sendJson(res, 400, { error: 'Tiêu đề (≥ 3 ký tự) và nội dung thông báo (≥ 5 ký tự) không được để trống.' });
+          return sendJson(res, 400, {
+            error: 'Tiêu đề (≥ 3 ký tự) và nội dung thông báo (≥ 5 ký tự) không được để trống.',
+          });
         }
         const item = {
           id: `ann_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
@@ -658,7 +889,7 @@ export async function handleApiRequest(req, res, next) {
         if (!Array.isArray(db.announcements)) db.announcements = [];
         db.announcements.unshift(item);
         db.announcements = db.announcements.slice(0, 30);
-        saveDb(db);
+        await persistAnnouncement(item);
         return sendJson(res, 201, { announcement: item });
       }
 
@@ -666,12 +897,11 @@ export async function handleApiRequest(req, res, next) {
       const annMatch = pathname.match(/^\/api\/admin\/announcements\/([^/]+)$/);
       if (method === 'DELETE' && annMatch) {
         const annId = decodeURIComponent(annMatch[1]);
-        db.announcements = (db.announcements || []).filter((a) => a.id !== annId);
-        saveDb(db);
+        await removeAnnouncement(annId);
         return sendJson(res, 200, { ok: true });
       }
 
-      // POST /api/admin/users (create account directly)
+      // POST /api/admin/users
       if (method === 'POST' && pathname === '/api/admin/users') {
         const body = await readJsonBody(req);
         const check = validateNewAccountFields(body);
@@ -692,9 +922,10 @@ export async function handleApiRequest(req, res, next) {
           lastLoginAt: null,
           loginCount: 0,
         };
+        const initStore = createDefaultStore(check.cleanName, check.cleanLevel);
         db.users.push(newUser);
-        db.stores[userId] = createDefaultStore(check.cleanName, check.cleanLevel);
-        saveDb(db);
+        db.stores[userId] = initStore;
+        await Promise.all([persistUser(newUser), persistStore(userId, initStore)]);
         return sendJson(res, 201, { user: sanitizeUser(newUser) });
       }
 
@@ -719,6 +950,7 @@ export async function handleApiRequest(req, res, next) {
         const body = await readJsonBody(req);
 
         const activeAdmins = db.users.filter((u) => u.role === 'admin' && u.status === 'active');
+        let revokedSessions = false;
         if (body.status === 'locked') {
           if (target.id === auth.user.id) {
             return sendJson(res, 400, { error: 'Không thể tự khóa tài khoản đang đăng nhập.' });
@@ -727,10 +959,7 @@ export async function handleApiRequest(req, res, next) {
             return sendJson(res, 400, { error: 'Phải giữ ít nhất 1 tài khoản quản trị hoạt động.' });
           }
           target.status = 'locked';
-          // Revoke active sessions for locked user
-          for (const [tok, sess] of Object.entries(db.sessions)) {
-            if (sess.userId === target.id) delete db.sessions[tok];
-          }
+          revokedSessions = true;
         } else if (body.status === 'active') {
           target.status = 'active';
         }
@@ -752,14 +981,18 @@ export async function handleApiRequest(req, res, next) {
           target.passwordHash = hashPassword(body.newPassword);
         }
 
+        let storeUpdated = false;
         if (body.targetJlpt && VALID_LEVELS.has(body.targetJlpt)) {
           target.targetJlpt = body.targetJlpt;
           if (db.stores[target.id]?.settings) {
             db.stores[target.id].settings.targetJlpt = body.targetJlpt;
+            storeUpdated = true;
           }
         }
 
-        saveDb(db);
+        await persistUser(target);
+        if (storeUpdated) await persistStore(target.id, db.stores[target.id]);
+        if (revokedSessions) await removeUserSessions(target.id);
         return sendJson(res, 200, { user: sanitizeUser(target) });
       }
 
@@ -776,12 +1009,7 @@ export async function handleApiRequest(req, res, next) {
         if (target.role === 'admin' && remainingAdmins.length === 0) {
           return sendJson(res, 400, { error: 'Không thể xóa quản trị viên duy nhất của hệ thống.' });
         }
-        db.users.splice(idx, 1);
-        delete db.stores[target.id];
-        for (const [tok, sess] of Object.entries(db.sessions)) {
-          if (sess.userId === target.id) delete db.sessions[tok];
-        }
-        saveDb(db);
+        await deleteUserCascade(target.id);
         return sendJson(res, 200, { ok: true });
       }
     }
@@ -795,12 +1023,19 @@ export async function handleApiRequest(req, res, next) {
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
-  const server = http.createServer((req, res) => {
-    handleApiRequest(req, res);
-  });
-  server.listen(PORT, HOST, () => {
-    console.log(
-      `[KanjiSensei Auth API] Running on http://${HOST}:${PORT} | Users in DB: ${db.users.length}`
-    );
-  });
+  ensureDbReady()
+    .then(() => {
+      const server = http.createServer((req, res) => {
+        void handleApiRequest(req, res);
+      });
+      server.listen(PORT, HOST, () => {
+        console.log(
+          `[KanjiSensei Auth API] Running on http://${HOST}:${PORT} | Engine: ${getDbEngine()} | Users: ${db.users.length}`
+        );
+      });
+    })
+    .catch((err) => {
+      console.error('[KanjiSensei Auth API] Failed to initialize DB:', err);
+      process.exit(1);
+    });
 }

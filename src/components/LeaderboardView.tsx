@@ -18,6 +18,7 @@ import {
   adminPublishAnnouncement,
   fetchCommunityLeaderboard,
 } from '../engine/authClient';
+import { getRankProgress } from '../engine/ranks';
 import { useI18n } from '../i18n';
 import { LeaderboardEntry, LeaderboardResponse, UserProfile } from '../types/auth';
 import { JlptLevel } from '../types/kanji';
@@ -46,7 +47,7 @@ function formatDate(ts: number, locale: string): string {
 }
 
 export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUser }) => {
-  const { t, locale } = useI18n();
+  const { lang, t, locale } = useI18n();
   const [data, setData] = useState<LeaderboardResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -421,6 +422,7 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUser })
                     {rankedEntries.map((entry, idx) => {
                       const isMe = entry.id === currentUser.id;
                       const meta = JLPT_META[entry.targetJlpt];
+                      const entryRank = getRankProgress(entry.score);
                       return (
                         <tr
                           key={entry.id}
@@ -441,8 +443,19 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({ currentUser })
                                 )}
                               </div>
                               <div>
-                                <div style={{ fontWeight: 700, fontSize: 13.5 }}>
-                                  {entry.fullName}{' '}
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontWeight: 700, fontSize: 13.5 }}>
+                                  <span>{entry.fullName}</span>
+                                  <span
+                                    className="rank-pill-inline compact"
+                                    style={{
+                                      color: entryRank.current.color,
+                                      background: entryRank.current.bg,
+                                      borderColor: entryRank.current.border,
+                                    }}
+                                  >
+                                    <span className="rank-pill-kanji jp-serif">{entryRank.current.kanji}</span>
+                                    <span>{entryRank.current.name[lang]}</span>
+                                  </span>
                                   {isMe && (
                                     <span className="pill status-review" style={{ fontSize: 10, padding: '1px 6px' }}>
                                       {t('youTag')}

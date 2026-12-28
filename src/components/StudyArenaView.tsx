@@ -6,6 +6,7 @@ import {
   BookOpen,
   Brain,
   CheckCircle2,
+  Clock,
   GraduationCap,
   HelpCircle,
   Keyboard,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { ALL_KANJI, JLPT_LEVELS, KANJI_BY_ID, KANJI_BY_LEVEL } from '../data';
 import { getMistakeLabel, LearnerAnalytics } from '../engine/analytics';
+import { computeTotalXp, formatDurationExact, getRankProgress } from '../engine/ranks';
 import { createInitialProgress, isDueForReview, previewNextIntervals, SkillKind } from '../engine/srs';
 import { getEnglishMeaningById, useI18n } from '../i18n';
 import { JlptLevel, KanjiItem } from '../types/kanji';
@@ -277,6 +279,9 @@ interface ActiveSessionState {
   index: number;
   phase: 'learn' | 'quiz' | 'flashcard' | 'typing' | 'writing' | 'summary';
   startedAt: number;
+  finishedAt?: number;
+  durationSec?: number;
+  xpAtStart: number;
   itemShownAt: number;
   correctCount: number;
   wrongCount: number;
@@ -421,12 +426,15 @@ export const StudyArenaView: React.FC<StudyArenaViewProps> = ({
     setCombo(0);
     setReactionMood(null);
 
+    const xpAtStart = computeTotalXp(store, analytics.currentStreak);
+
     setSession({
       mode,
       queue,
       index: 0,
       phase: initialPhase,
       startedAt: now,
+      xpAtStart,
       itemShownAt: now,
       correctCount: 0,
       wrongCount: 0,
@@ -452,12 +460,13 @@ export const StudyArenaView: React.FC<StudyArenaViewProps> = ({
 
   const finishAndSaveSession = (s: ActiveSessionState) => {
     const finishedAt = Date.now();
+    const durationSec = Math.max(1, Math.round((finishedAt - s.startedAt) / 1000));
     const rec: StudySessionRecord = {
       id: `sess_${finishedAt}`,
       mode: s.mode,
       startedAt: s.startedAt,
       finishedAt,
-      durationSec: Math.max(5, Math.round((finishedAt - s.startedAt) / 1000)),
+      durationSec,
       totalItems: s.correctCount + s.wrongCount,
       correctCount: s.correctCount,
       wrongCount: s.wrongCount,
@@ -467,7 +476,7 @@ export const StudyArenaView: React.FC<StudyArenaViewProps> = ({
       masteredIds: s.masteredIds,
     };
     onCompleteSession(rec);
-    setSession({ ...s, phase: 'summary' });
+    setSession({ ...s, phase: 'summary', finishedAt, durationSec });
   };
 
   const advanceOrFinish = (updated: ActiveSessionState) => {
@@ -833,6 +842,60 @@ export const StudyArenaView: React.FC<StudyArenaViewProps> = ({
     const total = session.correctCount + session.wrongCount;
     const acc = total > 0 ? Math.round((session.correctCount / total) * 100) : 100;
     const uniqueWrongIds = Array.from(new Set(session.wrongKanjiIds));
+    const durationSec =
+      session.durationSec ?? Math.max(1, Math.round(((session.finishedAt || Date.now()) - session.startedAt) / 1000));
+    const avgSecPerItem = total > 0 ? Math.max(1, Math.round(durationSec / total)) : durationSec;
+
+    const xpBefore = session.xpAtStart;
+    const xpNow = computeTotalXp(store, analytics.currentStreak);
+    const xpEarned = Math.max(0, xpNow - xpBefore);
+    const rankBefore = getRankProgress(xpBefore);
+    const rankNow = getRankProgress(xpNow);
+    const rankedUp = rankNow.current.tier > rankBefore.current.tier;
+    const barBeforePct = rankedUp ? 0 : rankBefore.tierProgressPct;
+    const barNowPct = rankNow.tierProgressPct;
+
+    // XP breakdown tags
+    const xpParts: string[] = [];
+    if (session.masteredIds.length > 0) {
+      xpParts.push(
+        lang === 'en'
+          ? `${session.masteredIds.length} mastered (+${session.masteredIds.length * 25})`
+          : lang === 'ja'
+          ? `習得${session.masteredIds.length}字 (+${session.masteredIds.length * 25})`
+          : `${session.masteredIds.length} chữ thuộc (+${session.masteredIds.length * 25})`
+      );
+    }
+    if (session.newlyLearnedIds.length > 0) {
+      xpParts.push(
+        lang === 'en'
+          ? `${session.newlyLearnedIds.length} new (+${session.newlyLearnedIds.length * 6})`
+          : lang === 'ja'
+          ? `新出${session.newlyLearnedIds.length}字 (+${session.newlyLearnedIds.length * 6})`
+          : `${session.newlyLearnedIds.length} chữ mới (+${session.newlyLearnedIds.length * 6})`
+      );
+    }
+    if (total > 0) {
+      xpParts.push(
+        lang === 'en'
+          ? `${total} reviews (+${total * 2})`
+          : lang === 'ja'
+          ? `復習${total}回 (+${total * 2})`
+          : `${total} lượt ôn (+${total * 2})`
+      );
+    }
+    const baseXpFromCards =
+      session.masteredIds.length * 25 + session.newlyLearnedIds.length * 6 + total * 2;
+    const streakBonusXp = Math.max(0, xpEarned - baseXpFromCards);
+    if (streakBonusXp > 0) {
+      xpParts.push(
+        lang === 'en'
+          ? `Streak bonus (+${streakBonusXp})`
+          : lang === 'ja'
+          ? `連続学習 (+${streakBonusXp})`
+          : `Chuỗi chuyên cần (+${streakBonusXp})`
+      );
+    }
 
     // Group mistakes by category in this session
     const catCounts: Partial<Record<MistakeCategory, number>> = {};
@@ -842,7 +905,8 @@ export const StudyArenaView: React.FC<StudyArenaViewProps> = ({
 
     return (
       <div style={{ maxWidth: 860, margin: '0 auto' }}>
-        <div className="card" style={{ marginBottom: 18, textAlign: 'center', padding: 28 }}>
+        <div className="card" style={{ marginBottom: 18, textAlign: 'center', padding: 28, position: 'relative', overflow: 'hidden' }}>
+          <SakuraBurst active={rankedUp} />
           <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 10 }}>
             <StudyBuddy
               mood={acc >= 70 ? 'victory' : 'encourage'}
@@ -874,47 +938,186 @@ export const StudyArenaView: React.FC<StudyArenaViewProps> = ({
               : 'Phát hiện nhiều điểm mù quan trọng! Đây là tin tốt vì sửa ngay bây giờ giúp bạn nhớ gấp đôi lần sau.'}
           </p>
 
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-              gap: 12,
-              marginTop: 20,
-              textAlign: 'center',
-            }}
-          >
-            <div className="card-subtle">
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('statAccuracy')}</div>
-              <div style={{ fontSize: 28, fontWeight: 800, color: acc >= 80 ? 'var(--jade)' : 'var(--danger)' }}>
+          <div className="summary-stat-grid">
+            <div className="card-subtle summary-stat-tile">
+              <div className="summary-stat-label">{t('statAccuracy')}</div>
+              <div className="summary-stat-value" style={{ color: acc >= 80 ? 'var(--jade)' : 'var(--danger)' }}>
                 {acc}%
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              <div className="summary-stat-sub">
                 {session.correctCount} / {total}
+                {session.sessionMistakes.length > 0
+                  ? ` · ${session.sessionMistakes.length} ${lang === 'en' ? 'err' : lang === 'ja' ? 'ミス' : 'lỗi'}`
+                  : ''}
               </div>
             </div>
-            <div className="card-subtle">
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                {lang === 'en' ? 'Mistakes Logged' : lang === 'ja' ? '記録されたミス' : 'Lỗi vừa nhận diện'}
+
+            <div className="card-subtle summary-stat-tile" data-testid="summary-duration">
+              <div className="summary-stat-label">
+                <Clock size={12} style={{ verticalAlign: '-1px', marginRight: 4 }} />
+                {lang === 'en' ? 'Completion Time' : lang === 'ja' ? '所要時間' : 'Thời gian hoàn thành'}
               </div>
-              <div style={{ fontSize: 28, fontWeight: 800, color: session.sessionMistakes.length > 0 ? 'var(--danger)' : 'var(--jade)' }}>
-                {session.sessionMistakes.length}
+              <div className="summary-stat-value" style={{ color: 'var(--accent)' }}>
+                {formatDurationExact(durationSec, lang)}
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                {t('charsUnit', { n: uniqueWrongIds.length })}
+              <div className="summary-stat-sub">
+                {lang === 'en'
+                  ? `~${avgSecPerItem}s / kanji`
+                  : lang === 'ja'
+                  ? `約${avgSecPerItem}秒 / 字`
+                  : `~${avgSecPerItem} giây / chữ`}
               </div>
             </div>
-            <div className="card-subtle">
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+
+            <div className="card-subtle summary-stat-tile summary-stat-xp" data-testid="summary-xp">
+              <div className="summary-stat-label">
+                <Zap size={12} style={{ verticalAlign: '-1px', marginRight: 4 }} />
+                {lang === 'en' ? 'XP Earned' : lang === 'ja' ? '獲得経験値' : 'Điểm kinh nghiệm'}
+              </div>
+              <div className="summary-stat-value" style={{ color: '#b45309' }}>
+                +{xpEarned} XP
+              </div>
+              <div className="summary-stat-sub">
+                {lang === 'en'
+                  ? `Total ${xpNow.toLocaleString()} XP`
+                  : lang === 'ja'
+                  ? `累計 ${xpNow.toLocaleString()} XP`
+                  : `Tổng ${xpNow.toLocaleString()} XP`}
+              </div>
+            </div>
+
+            <div className="card-subtle summary-stat-tile">
+              <div className="summary-stat-label">
                 {lang === 'en' ? 'New Progress' : lang === 'ja' ? '新規進捗' : 'Tiến triển mới'}
               </div>
-              <div style={{ fontSize: 28, fontWeight: 800, color: 'var(--indigo)' }}>
+              <div className="summary-stat-value" style={{ color: 'var(--indigo)' }}>
                 +{session.newlyLearnedIds.length}
               </div>
-              <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+              <div className="summary-stat-sub">
                 {session.masteredIds.length > 0
                   ? `+${session.masteredIds.length} ${t('statusMastered')}`
+                  : session.sessionMistakes.length > 0
+                  ? lang === 'en'
+                    ? `${uniqueWrongIds.length} to review`
+                    : lang === 'ja'
+                    ? `復習 ${uniqueWrongIds.length}字`
+                    : `${uniqueWrongIds.length} chữ cần ôn`
                   : 'SRS synced ✓'}
               </div>
+            </div>
+          </div>
+
+          {/* Rank Progression Card */}
+          <div className={`rank-progress-card ${rankedUp ? 'ranked-up' : ''}`} data-testid="summary-rank-card">
+            <div className="rank-card-top">
+              <div className="rank-current-identity">
+                <div
+                  className="rank-seal-badge jp-serif"
+                  style={{
+                    color: rankNow.current.color,
+                    background: rankNow.current.bg,
+                    borderColor: rankNow.current.border,
+                  }}
+                >
+                  {rankNow.current.kanji}
+                </div>
+                <div style={{ textAlign: 'left' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                    <span className="rank-tier-tag" style={{ color: rankNow.current.color, background: rankNow.current.bg }}>
+                      {lang === 'en'
+                        ? `Rank ${rankNow.current.tier}`
+                        : lang === 'ja'
+                        ? `ランク ${rankNow.current.tier}`
+                        : `Hạng ${rankNow.current.tier}`}
+                    </span>
+                    <strong className="rank-name-title">{rankNow.current.name[lang]}</strong>
+                    {rankedUp && (
+                      <span className="rank-up-pill">
+                        <Sparkles size={11} />
+                        {lang === 'en' ? 'RANK UP!' : lang === 'ja' ? 'ランクアップ！' : 'LÊN HẠNG MỚI!'}
+                      </span>
+                    )}
+                  </div>
+                  <div className="rank-xp-meta">
+                    {xpParts.length > 0
+                      ? xpParts.join(' · ')
+                      : `${xpNow.toLocaleString()} XP`}
+                  </div>
+                </div>
+              </div>
+
+              {rankNow.next ? (
+                <div className="rank-next-target">
+                  <span className="rank-next-label">
+                    {lang === 'en' ? 'Next rank' : lang === 'ja' ? '次のランク' : 'Hạng kế tiếp'}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, justifyContent: 'flex-end' }}>
+                    <span
+                      className="rank-mini-seal jp-serif"
+                      style={{ color: rankNow.next.color, background: rankNow.next.bg, borderColor: rankNow.next.border }}
+                    >
+                      {rankNow.next.kanji}
+                    </span>
+                    <strong style={{ fontSize: 13, color: 'var(--text)' }}>{rankNow.next.name[lang]}</strong>
+                    <span style={{ fontSize: 11.5, color: 'var(--text-muted)', fontWeight: 700 }}>
+                      ({rankNow.next.minXp.toLocaleString()} XP)
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div className="rank-next-target">
+                  <span className="rank-up-pill">
+                    {lang === 'en' ? 'MAX RANK' : lang === 'ja' ? '最高ランク到達' : 'ĐẠT HẠNG TỐI ĐA'}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="rank-bar-track" role="progressbar" aria-valuenow={barNowPct} aria-valuemin={0} aria-valuemax={100}>
+              <div
+                className="rank-bar-base"
+                style={{ width: `${barBeforePct}%`, background: rankNow.current.color }}
+              />
+              {barNowPct > barBeforePct && (
+                <div
+                  className="rank-bar-gained"
+                  style={{ left: `${barBeforePct}%`, width: `${barNowPct - barBeforePct}%` }}
+                />
+              )}
+            </div>
+
+            <div className="rank-card-footer">
+              <span>
+                {rankNow.next ? (
+                  lang === 'en' ? (
+                    <>
+                      <strong>{rankNow.xpToNext.toLocaleString()} XP</strong> more to reach{' '}
+                      <strong>{rankNow.next.name.en}</strong>
+                    </>
+                  ) : lang === 'ja' ? (
+                    <>
+                      <strong>{rankNow.next.name.ja}</strong> まであと{' '}
+                      <strong>{rankNow.xpToNext.toLocaleString()} XP</strong>
+                    </>
+                  ) : (
+                    <>
+                      Còn <strong>{rankNow.xpToNext.toLocaleString()} XP</strong> nữa để lên hạng{' '}
+                      <strong>{rankNow.next.name.vi}</strong>
+                    </>
+                  )
+                ) : lang === 'en' ? (
+                  'You have reached the highest KanjiSensei rank!'
+                ) : lang === 'ja' ? (
+                  'KanjiSensei 最高ランクに到達しました！'
+                ) : (
+                  'Bạn đã chinh phục hạng cao nhất của KanjiSensei!'
+                )}
+              </span>
+              <span className="rank-bar-numbers">
+                {rankNow.next
+                  ? `${xpNow.toLocaleString()} / ${rankNow.next.minXp.toLocaleString()} XP (${barNowPct}%)`
+                  : `${xpNow.toLocaleString()} XP · 100%`}
+              </span>
             </div>
           </div>
 

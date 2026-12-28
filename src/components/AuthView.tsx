@@ -1,20 +1,8 @@
 import React, { useState } from 'react';
-import {
-  AlertCircle,
-  BookOpen,
-  Database,
-  Eye,
-  EyeOff,
-  HardDrive,
-  Layers,
-  LogIn,
-  PenTool,
-  ShieldCheck,
-  UserPlus,
-} from 'lucide-react';
-import { ALL_KANJI, JLPT_LEVELS, KANJI_BY_LEVEL } from '../data';
+import { AlertCircle, Eye, EyeOff, LogIn, UserPlus } from 'lucide-react';
+import { JLPT_LEVELS } from '../data';
 import { loginAccount, registerAccount } from '../engine/authClient';
-import { LanguageSwitcher, useI18n } from '../i18n';
+import { useI18n } from '../i18n';
 import { AuthSession, AuthStorageMode } from '../types/auth';
 import { JlptLevel } from '../types/kanji';
 
@@ -23,8 +11,8 @@ interface AuthViewProps {
   onAuthenticated: (session: AuthSession) => void;
 }
 
-export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated }) => {
-  const { lang, t, locale } = useI18n();
+export const AuthView: React.FC<AuthViewProps> = ({ onAuthenticated }) => {
+  const { lang, t } = useI18n();
   const [mode, setMode] = useState<'login' | 'register'>('login');
 
   // Login form state
@@ -163,74 +151,12 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
   return (
     <div className="auth-page">
       <div className="auth-shell">
-        {/* Left Brand Showcase */}
-        <section className="auth-hero">
-          <div className="auth-hero-top">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 13 }}>
-              <div className="brand-seal" style={{ width: 48, height: 48, fontSize: 25 }}>
-                漢
-              </div>
-              <div>
-                <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: '-0.02em' }}>
-                  KanjiSensei
-                </div>
-                <div style={{ fontSize: 12.5, opacity: 0.8 }}>
-                  {t('authSub', { count: ALL_KANJI.length.toLocaleString(locale) })}
-                </div>
-              </div>
-            </div>
-
-            <h1 className="auth-hero-title">{t('authHeroTitle')}</h1>
-            <p className="auth-hero-desc">{t('authHeroDesc')}</p>
-
-            <div className="auth-level-strip">
-              {JLPT_LEVELS.map((lvl) => (
-                <div key={lvl} className="auth-level-pill">
-                  <strong>{lvl}</strong>
-                  <span>{KANJI_BY_LEVEL[lvl].length}</span>
-                </div>
-              ))}
-            </div>
-
-            <div className="auth-feature-list">
-              <div className="auth-feature-item">
-                <PenTool size={17} />
-                <span>{t('authFeat1')}</span>
-              </div>
-              <div className="auth-feature-item">
-                <BookOpen size={17} />
-                <span>{t('authFeat2')}</span>
-              </div>
-              <div className="auth-feature-item">
-                <Layers size={17} />
-                <span>{t('authFeat3')}</span>
-              </div>
-              <div className="auth-feature-item">
-                <ShieldCheck size={17} />
-                <span>{t('authFeat4')}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="auth-storage-badge">
-            {storageMode === 'server' ? (
-              <>
-                <Database size={14} />
-                <span>{t('storageServer')}</span>
-              </>
-            ) : (
-              <>
-                <HardDrive size={14} />
-                <span>{t('storageLocal')}</span>
-              </>
-            )}
-          </div>
-        </section>
-
-        {/* Right Interactive Auth Panel */}
         <section className="auth-form-panel">
-          <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <LanguageSwitcher variant="pills" />
+          <div className="auth-brand-header">
+            <div className="brand-seal" style={{ width: 38, height: 38, fontSize: 20 }}>
+              漢
+            </div>
+            <span className="auth-brand-name">KanjiSensei</span>
           </div>
 
           <div className="auth-tabs" role="tablist">
@@ -265,10 +191,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
 
           {mode === 'login' ? (
             <form onSubmit={handleLoginSubmit} className="auth-form">
-              <h2 style={{ margin: '0 0 2px', fontSize: 20, fontWeight: 800 }}>
-                {t('loginTitle')}
-              </h2>
-
               <div className="form-field">
                 <label htmlFor="login-identifier">{t('loginIdentifier')}</label>
                 <input
@@ -334,10 +256,6 @@ export const AuthView: React.FC<AuthViewProps> = ({ storageMode, onAuthenticated
             </form>
           ) : (
             <form onSubmit={handleRegisterSubmit} className="auth-form">
-              <h2 style={{ margin: '0 0 2px', fontSize: 20, fontWeight: 800 }}>
-                {t('regTitle')}
-              </h2>
-
               <div className="form-field">
                 <label htmlFor="reg-fullname">{t('fullName')}</label>
                 <input

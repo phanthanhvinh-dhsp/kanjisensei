@@ -22,9 +22,12 @@
 - **iPhone / iPad (Safari):** Mở link web → bấm nút **Chia sẻ (Share)** → **Thêm vào Màn hình chính (Add to Home Screen)**.
 - **Android (Chrome):** Mở link web → bấm biểu tượng **Cài đặt ứng dụng** trên thanh địa chỉ hoặc menu **⋮ → Thêm vào màn hình chính**.
 
-### Tài khoản quản trị mặc định
-- Khi server khởi động lần đầu với database trống, hệ thống tự tạo tài khoản quản trị: `admin` / `Admin@2026` (bạn có thể đặt biến môi trường `ADMIN_INITIAL_PASSWORD` trên Render để đổi mật khẩu khởi tạo).
-- Lưu ý gói Render Free: file database mặc định nằm trên ổ tạm nên sẽ làm mới sau mỗi lần redeploy; nếu cần giữ dữ liệu vĩnh viễn trên Render, gắn thêm Persistent Disk và đặt biến `KANJI_DB_PATH=/var/data/database.json`.
+### Lưu tài khoản & Bảng xếp hạng vĩnh viễn miễn phí (Neon PostgreSQL)
+- Gói Render Free dùng ổ đĩa tạm (tự xóa `database.json` sau ~15 phút ngủ). Để **lưu tài khoản, tiến độ học SRS & Rank vĩnh viễn 100% miễn phí**:
+  1. Vào [neon.tech](https://neon.tech) → đăng nhập bằng tài khoản GitHub → tạo 1 project mới (gói Free).
+  2. Copy dòng **Connection String** (bắt đầu bằng `postgresql://...`).
+  3. Vào Render Dashboard → dịch vụ `kanjisensei` → **Environment** → thêm biến **`DATABASE_URL`** = chuỗi vừa copy → **Save Changes**.
+- Server sẽ tự tạo 4 bảng PostgreSQL (`ks_users`, `ks_stores`, `ks_sessions`, `ks_announcements`) và lưu vĩnh viễn mọi dữ liệu. Tài khoản quản trị mặc định khi khởi tạo mới: `admin` / `Admin@2026` (có thể đổi bằng biến `ADMIN_INITIAL_PASSWORD`).
 
 ---
 

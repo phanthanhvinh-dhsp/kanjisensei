@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
-import { handleApiRequest } from './index.mjs';
+import { ensureDbReady, getDbEngine, handleApiRequest } from './index.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -91,16 +91,23 @@ const server = http.createServer((req, res) => {
   }
 });
 
-server.listen(PORT, HOST, () => {
-  console.log(`\n[KanjiSensei Production PWA + Shared DB Server]`);
-  console.log(`  Local:   http://127.0.0.1:${PORT}`);
-  const nets = os.networkInterfaces();
-  for (const addrs of Object.values(nets)) {
-    for (const info of addrs || []) {
-      if (info.family === 'IPv4' && !info.internal) {
-        console.log(`  Wi-Fi:   http://${info.address}:${PORT}  (mở trên iPhone/iPad cùng Wi-Fi)`);
+ensureDbReady()
+  .catch((err) => {
+    console.error('[KanjiSensei Production] Initial DB warm-up error (will retry on request):', err.message);
+  })
+  .finally(() => {
+    server.listen(PORT, HOST, () => {
+      console.log(`\n[KanjiSensei Production PWA + Shared DB Server]`);
+      console.log(`  DB Mode: ${getDbEngine() === 'postgres' ? 'PostgreSQL (Persistent Cloud DB)' : 'Local JSON DB'}`);
+      console.log(`  Local:   http://127.0.0.1:${PORT}`);
+      const nets = os.networkInterfaces();
+      for (const addrs of Object.values(nets)) {
+        for (const info of addrs || []) {
+          if (info.family === 'IPv4' && !info.internal) {
+            console.log(`  Wi-Fi:   http://${info.address}:${PORT}  (mở trên iPhone/iPad cùng Wi-Fi)`);
+          }
+        }
       }
-    }
-  }
-  console.log('');
-});
+      console.log('');
+    });
+  });

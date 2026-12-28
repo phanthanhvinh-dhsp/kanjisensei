@@ -251,7 +251,11 @@ export async function detectStorageMode(forceRefresh = false): Promise<AuthStora
   }
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1400);
+    const isRemote =
+      typeof window !== 'undefined' &&
+      window.location.hostname !== '127.0.0.1' &&
+      window.location.hostname !== 'localhost';
+    const timer = setTimeout(() => controller.abort(), isRemote ? 10000 : 2500);
     const res = await fetch('/api/health', { signal: controller.signal });
     clearTimeout(timer);
     if (res.ok) {

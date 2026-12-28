@@ -20,6 +20,7 @@ import {
 import { ALL_KANJI, JLPT_LEVELS, KANJI_BY_ID } from '../data';
 import { LearnerAnalytics } from '../engine/analytics';
 import { formatAgentRelativeTime, runProgressNoteAgent } from '../engine/progressAgent';
+import { computeTotalXp, getRankProgress } from '../engine/ranks';
 import { getEnglishMeaningById, useI18n } from '../i18n';
 import { UserProfile } from '../types/auth';
 import { JlptLevel, KanjiItem } from '../types/kanji';
@@ -204,6 +205,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     setEditingProfile(false);
   };
 
+  const rankProgress = useMemo(
+    () => getRankProgress(computeTotalXp(store, analytics.currentStreak)),
+    [store, analytics.currentStreak]
+  );
+
   return (
     <div>
       {/* Clean Dictionary Search Bar */}
@@ -382,6 +388,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <h1 className="profile-name">{store.settings.learnerName}</h1>
                   <span className={`pill pill-${store.settings.targetJlpt.toLowerCase()}`}>
                     JLPT {store.settings.targetJlpt}
+                  </span>
+                  <span
+                    className="rank-pill-inline"
+                    style={{
+                      color: rankProgress.current.color,
+                      background: rankProgress.current.bg,
+                      borderColor: rankProgress.current.border,
+                    }}
+                    title={
+                      rankProgress.next
+                        ? `${rankProgress.totalXp.toLocaleString(locale)} / ${rankProgress.next.minXp.toLocaleString(locale)} XP (${rankProgress.xpToNext.toLocaleString(locale)} XP → ${rankProgress.next.name[lang]})`
+                        : `${rankProgress.totalXp.toLocaleString(locale)} XP (MAX)`
+                    }
+                  >
+                    <span className="rank-pill-kanji jp-serif">{rankProgress.current.kanji}</span>
+                    <span>{rankProgress.current.name[lang]}</span>
+                    <span className="rank-pill-xp">{rankProgress.totalXp.toLocaleString(locale)} XP</span>
                   </span>
                   <button
                     type="button"
